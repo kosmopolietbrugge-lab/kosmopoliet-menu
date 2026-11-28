@@ -1008,29 +1008,68 @@
   }
 
   // rapport uit betalingen: bruto/netto/btw per tarief, per betaalwijze, eten vs drank, covers
+  /* Verkoop per gerecht uit de opgeladen Z-rapporten (v0.140.2). Voorbereidende fiche › Verkoopcijfers laden bewaart per dag
+     { bron, items: { <kaart-id>: aantal } } in kosmo-verkoop-v1. Voor een dag met enkel een dagtotaal (Dagomzet / inkomstenoverzicht)
+     vullen we daarmee "Best verkocht", "Items verkocht" en de verdeling eten/drank. De bedragen en de btw van de dag blijven
+     die van Dagomzet: de opgeladen aantallen × kaartprijs bepalen enkel het aandeel eten en drank. Zonder kaarten (FNB niet
+     geladen, bv. de gastmotor op de server) of zonder upload: null, en het rapport blijft zoals voorheen. */
+  var VERKOOPKEY = 'kosmo-verkoop-v1';
+  function verkoopUitUpload(datum) {
+    var W = (typeof window !== 'undefined') ? window : null, F = W && W.FNB;
+    if (!datum || !F || typeof F.db !== 'function') return null;
+    var st; try { st = JSON.parse(localStorage.getItem(VERKOOPKEY) || '{}') || {}; } catch (e) { return null; }
+    var dag = st.dagen && st.dagen[datum]; if (!dag || !dag.items) return null;
+    var kaarten = {}; ((F.db() || {}).kaartRecipes || []).forEach(function (k) { if (k && k.id) kaarten[k.id] = k; });
+    var regels = [];
+    Object.keys(dag.items).forEach(function (id) {
+      var k = kaarten[id], q = Number(dag.items[id]) || 0; if (!k || !(q > 0)) return;
+      var naam = String(F.plainName ? F.plainName(k.name) : k.name).split(' / ')[0];
+      var drank = typeof F.isDrinkKaart === 'function' ? !!F.isDrinkKaart(k) : false;
+      regels.push({ itemId: id, name: naam, qty: q, price: Number(k.sellPriceIncl) || 0, vatRate: Number(k.vatRate) || 0, dest: drank ? 'bar' : 'kitchen' });
+    });
+    return regels.length ? regels : null;
+  }
+  function _datumVanBetaling(p) { return p && typeof p.id === 'string' && p.id.indexOf('inc-') === 0 ? p.id.slice(4) : (p && p.at ? businessDate(p.at) : ''); }
   function computeReport(payments) {
     var gross = 0, net = 0, byRate = {}, byMethod = {}, food = { qty: 0, gross: 0, net: 0 }, drink = { qty: 0, gross: 0, net: 0 }, covers = {}, items = {}, itemsCount = 0;
     var dagtotalen = 0;   // dagen uit Dagomzet / het inkomstenoverzicht: enkel bedragen, geen afzonderlijke items (v0.139.1)
+    var dagenUitUpload = 0; // daarvan: dagen waarvoor de items uit een opgeladen Z-rapport komen (v0.140.2)
+    function telItem(l, g) {
+      itemsCount += l.qty;
+      var it = items[l.itemId] || (items[l.itemId] = { itemId: l.itemId, name: l.name, dest: l.dest, qty: 0, gross: 0 });
+      it.qty += l.qty; it.gross += g;
+    }
     (payments || []).forEach(function (p) {
       gross += p.gross; net += p.net;
       if (p.synthetic) dagtotalen++;
       byMethod[p.method] = (byMethod[p.method] || 0) + p.gross;
       if (p.sessionId) covers[p.sessionId] = Math.max(covers[p.sessionId] || 0, p.persons || 0);
+      var upload = p.synthetic ? verkoopUitUpload(_datumVanBetaling(p)) : null;
       p.lines.forEach(function (l) {
         var g = l.price * l.qty, n = g / (1 + (l.vatRate || 0) / 100), r = l.vatRate || 0;
         if (!byRate[r]) byRate[r] = { gross: 0, net: 0, vat: 0 };
         byRate[r].gross += g; byRate[r].net += n; byRate[r].vat += g - n;
+        if (upload) return; // eten/drank en items komen hieronder uit de upload
         var b = l.dest === 'bar' ? drink : food; b.gross += g; b.net += n;
         if (p.synthetic) return; // dagomzet uit het overzicht: geen afzonderlijke items (en dus ook geen aantallen)
         b.qty += l.qty;
-        itemsCount += l.qty;
-        var it = items[l.itemId] || (items[l.itemId] = { itemId: l.itemId, name: l.name, dest: l.dest, qty: 0, gross: 0 });
-        it.qty += l.qty; it.gross += g;
+        telItem(l, g);
       });
+      if (!upload) return;
+      dagenUitUpload++;
+      // Aandeel eten/drank volgens de opgeladen aantallen × kaartprijs, toegepast op het echte bruto en netto van de dag.
+      var tot = { kitchen: { g: 0, n: 0 }, bar: { g: 0, n: 0 } };
+      upload.forEach(function (l) { var g = l.price * l.qty, t = tot[l.dest === 'bar' ? 'bar' : 'kitchen']; t.g += g; t.n += g / (1 + (l.vatRate || 0) / 100); });
+      var sg = tot.kitchen.g + tot.bar.g, sn = tot.kitchen.n + tot.bar.n;
+      var aandeelBar = sg > 0 ? tot.bar.g / sg : 0, aandeelBarN = sn > 0 ? tot.bar.n / sn : aandeelBar;
+      drink.gross += p.gross * aandeelBar; drink.net += p.net * aandeelBarN;
+      food.gross += p.gross * (1 - aandeelBar); food.net += p.net * (1 - aandeelBarN);
+      upload.forEach(function (l) { (l.dest === 'bar' ? drink : food).qty += l.qty; telItem(l, l.price * l.qty); });
     });
     var totCovers = 0; Object.keys(covers).forEach(function (k) { totCovers += covers[k]; });
     var nSess = Object.keys(covers).length;
-    return { gross: round2(gross), net: round2(net), vat: round2(gross - net), payments: (payments || []).length, sessions: nSess, covers: totCovers, itemsCount: itemsCount, dagtotalen: dagtotalen, kassaBetalingen: (payments || []).length - dagtotalen, avgPerCustomer: round2(totCovers ? gross / totCovers : 0), avgPerSession: round2(nSess ? gross / nSess : 0), byRate: byRate, byMethod: byMethod, food: food, drink: drink, items: items };
+    [food, drink].forEach(function (b) { b.gross = round2(b.gross); b.net = round2(b.net); });
+    return { gross: round2(gross), net: round2(net), vat: round2(gross - net), payments: (payments || []).length, sessions: nSess, covers: totCovers, itemsCount: itemsCount, dagtotalen: dagtotalen, dagenUitUpload: dagenUitUpload, kassaBetalingen: (payments || []).length - dagtotalen, avgPerCustomer: round2(totCovers ? gross / totCovers : 0), avgPerSession: round2(nSess ? gross / nSess : 0), byRate: byRate, byMethod: byMethod, food: food, drink: drink, items: items };
   }
   // ---- bedrijfsdag: omzet NA middernacht telt bij de gestarte dag (cutoff-uur) ----
   const DAY_CUTOFF_HOUR = 6; // vóór 06:00 hoort bij de vorige (gestarte) dag
