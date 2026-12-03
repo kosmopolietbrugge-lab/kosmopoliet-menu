@@ -308,6 +308,9 @@
   UI.algGroepen = groepen;
   UI.algBlok = blok;
   UI.algKlasse = klasse;
+  // De keuze van de gast toegepast op één gerecht; null als er niets gekozen is (menu/testmenu.js).
+  UI.algKeur = function (it) { return aan() ? klasse(it, st.lijst) : null; };
+  UI.algKeuze = function () { return { soort: st.soort, lijst: st.lijst.slice() }; };
   // Enkel als de gast het zelf aanvinkte: wat op de bon komt.
   UI.algBestelling = function () { return (aan() && st.bon) ? { soort: st.soort, lijst: st.lijst.slice(), subs: JSON.parse(JSON.stringify(st.subs)) } : null; };
   UI.ALLERGEEN_SUB = SUBS;
