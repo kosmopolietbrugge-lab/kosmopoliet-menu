@@ -20,13 +20,26 @@
     try { var v = (D && D.getVisual && D.getVisual()) || {}; return v.kaartVertaling && typeof v.kaartVertaling === 'object' ? v.kaartVertaling : {}; } catch (e) { return {}; }
   }
 
-  // Alle teksten die een gast kan zien: categorienamen, naam/omschrijving van beschikbare gerechten, kaartvoet.
+  // "MRF-Nederlands / English" -> het Nederlandse en het Engelse deel, zonder voorvoegsel.
+  function delen(naam) {
+    var d = norm(naam).replace(/^(?:KR|BR|MRF|MRD|BRF|BRD)-\s*/i, '').split(' / ');
+    return { nl: d[0].trim(), en: d.slice(1).join(' / ').trim() };
+  }
+  // De ingrediënten en basisrecepten die een gast bij de allergenen van een gerecht ziet.
+  function sporen(it) {
+    var uit = [];
+    ((it.allergenInfo && it.allergenInfo.sporen) || []).forEach(function (s) { if (s.i) uit.push(s.i); if (s.b) uit.push(s.b); });
+    return uit;
+  }
+
+  // Alle teksten die een gast kan zien: categorienamen, naam/omschrijving van beschikbare gerechten, ingrediënten bij de
+  // allergenen (v0.155.0), kaartvoet.
   function teksten(D) {
     var uit = {}, v = {};
     try { v = D.getVisual() || {}; } catch (e) {}
     function zet(s) { s = norm(s); if (s && /[A-Za-zÀ-ÿ]{2}/.test(s)) uit[s] = 1; }
     (D.getCategories() || []).forEach(function (c) { if (!c.verborgen) zet(c.name); });
-    (D.getItems(null, true) || []).forEach(function (it) { zet(it.name); zet(it.short); zet(it.long); zet(it.extra); });
+    (D.getItems(null, true) || []).forEach(function (it) { zet(it.name); zet(it.short); zet(it.long); zet(it.extra); sporen(it).forEach(function (n) { zet(delen(n).nl); }); });
     zet(v.disclaimer);
     return Object.keys(uit);
   }
@@ -57,7 +70,16 @@
       Object.keys(e).forEach(function (k) { var x = e[k] && e[k][l]; if (typeof x === 'string' && x.trim()) m[norm(k)] = x.trim(); });
       per[l] = m;
     });
-    var sig = ''; try { sig = JSON.stringify(e); } catch (x) {}
+    // v0.155.0: een nieuwe naam "Nederlands / English" zonder vertaling toont in elke andere taal het Engelse deel (I18N valt
+    // terug op het Engels), nooit het Nederlands.
+    var zelf = {};
+    function engels(sleutel, en) { if (en && vind(D, sleutel, 'en') == null) zelf[norm(sleutel)] = en; }
+    ((D.getItems && D.getItems(null, true)) || []).forEach(function (it) {
+      engels(it.name, delen(it.name).en);
+      sporen(it).forEach(function (n) { var d = delen(n); engels(d.nl, d.en); });
+    });
+    Object.keys(zelf).forEach(function (k) { per.en[k] = zelf[k]; });
+    var sig = ''; try { sig = JSON.stringify([e, zelf]); } catch (x) {}
     if (sig === laatste && toepassen._klaar) return;
     laatste = sig; toepassen._klaar = true;
     TALEN.forEach(function (l) { window.I18N.add(l, per[l]); });
@@ -117,5 +139,5 @@
     return volgende();
   }
 
-  window.KosmoKaartVertaling = { TALEN: TALEN, teksten: teksten, vind: vind, ontbrekend: ontbrekend, toepassen: toepassen, aiPakket: aiPakket, aiLees: aiLees, vertaalMetAI: vertaalMetAI };
+  window.KosmoKaartVertaling = { TALEN: TALEN, delen: delen, teksten: teksten, vind: vind, ontbrekend: ontbrekend, toepassen: toepassen, aiPakket: aiPakket, aiLees: aiLees, vertaalMetAI: vertaalMetAI };
 })();

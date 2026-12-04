@@ -1717,7 +1717,13 @@
     addTodo(rec.name, rec.name + ' gaf extra uren in: ' + rec.hours + 'u op ' + rec.date + (rec.reason ? (' — ' + rec.reason) : '') + '.');
     return rec;
   }
-  function removeExtraHours(id) { saveExtraHours(loadExtraHours().filter(function (e) { return e.id !== id; })); }
+  // Verwerkt (v0.154.0): uit de lijst "te verwerken", maar de uren blijven meetellen in elk totaal. Verwerkte uren zijn niet te wissen (eerst terugzetten).
+  function setExtraHoursDone(id, klaar) {
+    var list = loadExtraHours(), e = list.find(function (x) { return x.id === id; }); if (!e) return;
+    if (klaar === false) delete e.verwerkt; else e.verwerkt = Date.now();
+    saveExtraHours(list);
+  }
+  function removeExtraHours(id) { saveExtraHours(loadExtraHours().filter(function (e) { return e.id !== id || e.verwerkt; })); }
   function extraHoursSum(forUid, from, to) {
     return getExtraHours(forUid).filter(function (e) { return (!from || e.date >= from) && (!to || e.date <= to); })
       .reduce(function (s, e) { return s + (Number(e.hours) || 0); }, 0);
@@ -2467,7 +2473,7 @@
     getBillNote, setBillNote, businessDate, dayReport, rangeReport, getRunningWeek, getPeriodBreakdown, getHourly, getByWeekday,
     comparePeriods, getMenuEngineering, fnbMixMargin, getPaymentMix, getDiscountsVoids, getDrinkAttach, getGoals, setGoal, todayStr,
     weekRange, monthRange, yearRange, getProfile, getTodos, addTodo, dismissTodo, getTeamPost, teamPostOpen, loadTeamPost, clearTeamPost,
-    sendTeamPost, setTeamPostDone, removeTeamPost, getExtraHours, addExtraHours, removeExtraHours, extraHoursSum, getTables, addTable,
+    sendTeamPost, setTeamPostDone, removeTeamPost, getExtraHours, addExtraHours, setExtraHoursDone, removeExtraHours, extraHoursSum, getTables, addTable,
     removeTable, removeHighestTable, renameTable, tableConfigIssues, reservableSeats, isFreeTable, setCourseProgress, serveBar,
     getTableCourses, restoreTable, getChat, addChat, clearChat, getAskBill, setAskBill, requestBill, getBillRequests, hasBillRequest,
     clearBillRequest, getStdMessages, addStdMessage, removeStdMessage, getGuests, getGuest, addGuestManual, upsertGuest, updateGuest,

@@ -203,8 +203,8 @@
   function lees() { try { var o = JSON.parse(sessionStorage.getItem(KEY) || 'null'); if (o && Array.isArray(o.lijst)) { o.subs = o.subs || {}; return o; } } catch (e) {} return leeg(); }
   var st = lees();
   function bewaar() { try { sessionStorage.setItem(KEY, JSON.stringify(st)); } catch (e) {} }
-  // "NL / EN": in het Nederlands het eerste deel, anders het tweede (als dat er is).
-  function deel(n) { var d = String(n || '').replace(/^\s*(?:KR|BR|MRF|MRD|BRF|BRD)-\s*/i, '').split(' / '), nl = !window.I18N || !window.I18N.getLang || window.I18N.getLang() === 'nl'; return (nl ? d[0] : (d[1] || d[0])).trim(); }
+  // De naam van een ingrediënt: het Nederlandse deel. js/i18n.js vertaalt dat naar de taal van de gast (menu/kaart-vertaling.js).
+  function deel(n) { return window.KosmoKaartVertaling.delen(n).nl; }
   // nee = bevat wat de gast koos; vraag = niet na te gaan; ok = volgens de recepten niet aanwezig.
   // De subgroepen van dit gerecht; leeg of met '?' = niet (volledig) gekend.
   function subsVan(it, a) {
@@ -333,16 +333,16 @@
   function basis() { return /\.github\.io$/i.test(location.hostname) ? location.origin + location.pathname.replace(/[^/]*$/, '') : PUBLIEK; }
   function link(it) { return basis() + '?item=' + encodeURIComponent(it.id); }
   function kopieer(url) {
-    function handmatig() { try { window.prompt('Kopieer deze link', url); } catch (e) {} }
+    function handmatig() { try { window.prompt(vt('Kopieer deze link'), url); } catch (e) {} }
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(function () { toast('Link gekopieerd'); }, handmatig);
     else handmatig();
   }
   function deel(it) {
-    var url = link(it), naam = String(it.name || ''), wie = '';
+    var url = link(it), naam = vt(String(it.name || '')), tekst = vt(String(it.short || '')), wie = '';
     try { wie = (window.KosmoData && KosmoData.getVisual().name) || ''; } catch (e) {}
     var titel = naam + (wie ? ' · ' + wie : '');
     if (navigator.share) {
-      navigator.share({ title: titel, text: titel + (it.short ? ' — ' + it.short : ''), url: url }).catch(function (e) { if (!e || e.name !== 'AbortError') kopieer(url); });
+      navigator.share({ title: titel, text: titel + (tekst ? ' — ' + tekst : ''), url: url }).catch(function (e) { if (!e || e.name !== 'AbortError') kopieer(url); });
     } else kopieer(url);
   }
   // Een knop die het gerecht deelt; groot = de versie onderaan het detailscherm.

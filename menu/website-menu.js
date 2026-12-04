@@ -66,7 +66,7 @@
 
   function itemCard(it) {
     var card = el('div', 'item wm-item');
-    var img = el('img', 'thumb'); img.src = D.imgFor(it); img.alt = esc(it.name); img.loading = 'lazy';
+    var img = el('img', 'thumb'); img.src = D.imgFor(it); img.alt = it.name; img.loading = 'lazy';
     var info = el('div', 'info',
       '<h3>' + esc(it.name) + '</h3><p>' + esc(it.short) + '</p>' +
       '<div class="foot">' + priceHtml(it, 'price') + '</div>');
