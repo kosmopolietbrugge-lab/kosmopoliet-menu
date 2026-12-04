@@ -259,7 +259,10 @@
   var HERO_STD = [
     { id: 'std', src: 'assets/img/hero.jpg', naam: 'Standaard', van: '', tot: '', os: false, menu: false },
     { id: 'halloween', src: 'assets/img/hero-halloween.jpg', naam: 'Halloween', van: '10-24', tot: '10-31', os: true, menu: false },
-    { id: 'klaproos', src: 'assets/img/hero-klaproos.jpg', naam: 'Wapenstilstand (klaproos)', van: '11-04', tot: '11-11', os: true, menu: false }
+    { id: 'klaproos', src: 'assets/img/hero-klaproos.jpg', naam: 'Wapenstilstand (klaproos)', van: '11-04', tot: '11-11', os: true, menu: false },
+    // v0.134.0: de zaal van bovenaf met kerstsfeer, als thema op de klantenkaart; dezelfde foto zonder kerst staat in de bibliotheek.
+    { id: 'kerst', src: 'assets/img/hero-kerst.jpg', naam: 'Kerstmis', van: '11-26', tot: '01-06', os: false, menu: true },
+    { id: 'zaal', src: 'assets/img/hero-zaal.jpg', naam: 'Zaal', van: '', tot: '', os: false, menu: false }
   ];
   function _heroMd(s) { return /^\d\d-\d\d$/.test(String(s || '')) ? s : ''; }
   function _heroBinnen(md, van, tot) { if (!van || !tot) return false; return van <= tot ? (md >= van && md <= tot) : (md >= van || md <= tot); }
@@ -287,7 +290,9 @@
   // Welke themafoto geldt op die dag voor 'os' of 'menu' (of null).
   function heroThema(doel, datum, v) {
     v = v || getVisual() || {}; var md = String(datum || todayStr()).slice(5, 10);
-    return heroLib(v).filter(function (x) { return x[doel] && _heroBinnen(md, x.van, x.tot); })[0] || null;
+    var hits = heroLib(v).filter(function (x) { return x[doel] && _heroBinnen(md, x.van, x.tot); });
+    // Een eigen themafoto gaat vóór een ingebouwde in dezelfde periode.
+    return hits.filter(function (x) { return !x.vast; })[0] || hits[0] || null;
   }
   function heroVoor(doel, datum) { var v = getVisual() || {}, t = heroThema(doel, datum, v); return t ? t.src : heroStandaard(doel, v); }
   // Eén foto in de bibliotheek aanpassen (naam, periode, waar ze geldt). Ingebouwde foto's bewaren enkel hun aanpassingen.
@@ -626,6 +631,39 @@
     return getBasket(table).reduce((n, l) => n + l.qty, 0);
   }
   function clearBasket(table) { setBasket(table, []); }
+  // Een mandjeregel zoals ze over het netwerk mag: plat, klein, elk gerecht één keer, 1..99 stuks (v0.143.0; vroeger enkel in server/routes-gast.js).
+  function normalizeBasket(lines) {
+    if (!Array.isArray(lines)) return [];
+    const uit = [], gezien = {};
+    lines.slice(0, 60).forEach(function (l) {
+      const id = String((l && l.id) || '').slice(0, 40), qty = Math.max(0, Math.min(99, parseInt(l && l.qty, 10) || 0));
+      if (!id || !qty || gezien[id]) return;
+      gezien[id] = 1;
+      uit.push({ id: id, qty: qty, note: String((l && l.note) || '').slice(0, NOTE_MAX) });
+    });
+    return uit;
+  }
+  /* Het mandje van een tafel samenvoegen (v0.143.0). Meerdere gsm's aan één tafel delen één mandje. Elke gsm stuurt mee wat hij
+     laatst van de server zag ('basis'); wat hij sindsdien veranderde, telt als VERSCHIL bovenop wat de server nu heeft. Zo:
+       - voegen twee gsm's tegelijk een ander gerecht toe → beide blijven;
+       - tikken twee gsm's tegelijk +1 op hetzelfde gerecht → +2;
+       - komt een verouderd mandje binnen na een bestelling → de bestelde gerechten komen niet terug (die stonden al in 'basis').
+     Zelfde regel op de server (server/routes-gast.js) en op de gsm (menu/gast-sync.js). Zonder basis (oude gsm): diens mandje wint. */
+  function mergeBasket(basis, lokaal, server) {
+    lokaal = normalizeBasket(lokaal);
+    if (!Array.isArray(basis)) return lokaal;
+    basis = normalizeBasket(basis); server = normalizeBasket(server);
+    const perId = function (a) { const m = {}; a.forEach(function (l) { m[l.id] = l; }); return m; };
+    const b = perId(basis), l = perId(lokaal), s = perId(server), ids = [], uit = [];
+    server.concat(lokaal).forEach(function (x) { if (ids.indexOf(x.id) < 0) ids.push(x.id); });
+    ids.forEach(function (id) {
+      const qty = Math.max(0, Math.min(99, (s[id] ? s[id].qty : 0) + (l[id] ? l[id].qty : 0) - (b[id] ? b[id].qty : 0)));
+      if (!qty) return;
+      const eigenNotitie = l[id] && l[id].note !== (b[id] ? b[id].note : '');
+      uit.push({ id: id, qty: qty, note: eigenNotitie || !s[id] ? (l[id] ? l[id].note : '') : s[id].note });
+    });
+    return uit;
+  }
 
   /* ============================================================
      Orders + service system (Fase 3 - bestelworkflow)
@@ -2420,7 +2458,7 @@
     VAT_RATES, getItems, getItem, addItem, updateItem, removeItem, setAvailable, setArchived, getDrinkItems, effectivePrice, itemCourse,
     promoInfo, promoActivePct, promoDefaultUntil, promoToInput, promoFromInput, promoUntilLabel, getPromoReport, addItemCategory,
     removeItemCategory, moveItem, placeholder, imgFor, tintFor, resolveImg, putImage, delImage, ready, loadImages, setMediaMode, onImage,
-    putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, subscribe, broadcast, emit, placeOrder,
+    putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, subscribe, broadcast, emit, placeOrder,
     getOrder, getTableOrders, confirmOrder, updateLine, setLineCourse, setLineQty, voidLine, setLinePrice, getKitchenLines, getBarLines,
     getPendingOrders, advanceCourse, getActiveTableNumbers, getTableStatus, getOpenBill, closeTable, getPersons, setPersons, settleBill,
     getPayments, getDayPayments, getLiveReport, getDaySessions, closeDay, archiveOldOrders, archiveOldPayments, getAllPayments, loadOrdersInRange, loadOrderArchief, getReports,

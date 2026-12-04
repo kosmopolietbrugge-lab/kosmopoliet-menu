@@ -89,7 +89,17 @@
     return uit;
   }
   // Vertaalt de ontbrekende teksten; voortgang(klaar, totaal) na elk pakket. Geeft een belofte met het aantal vertaalde teksten.
+  // Eén vertaalronde tegelijk (v0.143.0): een tweede klik (of een knop die opnieuw getekend werd terwijl de eerste ronde liep)
+  // krijgt dezelfde ronde terug in plaats van dezelfde teksten nog eens naar de AI te sturen.
+  var _bezig = null;
   function vertaalMetAI(D, voortgang) {
+    if (_bezig) return _bezig;
+    _bezig = vertaalRonde(D, voortgang);
+    var los = function () { _bezig = null; };
+    _bezig.then(los, los);
+    return _bezig;
+  }
+  function vertaalRonde(D, voortgang) {
     var lijst = ontbrekend(D), totaal = lijst.length, gedaan = 0;
     function volgende() {
       if (!lijst.length) return Promise.resolve(gedaan);
