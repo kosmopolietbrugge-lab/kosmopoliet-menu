@@ -42,7 +42,7 @@
     // Keuken
     'keuken::Items en categorieen keuken': 'staff', 'keuken::Bestellingen en voorraad keuken': 'staff', 'keuken::Verspilling': 'staff',
     // Bar/zaal
-    'barzaal::Items en categorieen bar': 'staff', 'barzaal::Bestellingen en voorraad bar': 'staff', 'barzaal::Dagafsluiting': 'staff', 'barzaal::Dagomzet invoeren': 'staff', 'barzaal::Reserveringen / tafels': 'staff',
+    'barzaal::Items en categorieen bar': 'staff', 'barzaal::Bestellingen en voorraad bar': 'staff', 'barzaal::Dagafsluiting': 'staff', 'barzaal::Noodmap afdrukken': 'staff', 'barzaal::Dagomzet invoeren': 'staff', 'barzaal::Reserveringen / tafels': 'staff',
     // F&B (alles staff)
     'menu::Prijzen leveranciers': 'management', 'housekeeping::Prijzen leveranciers': 'management',
     'housekeeping::Bonnen zonder tegenhanger': 'management', 'housekeeping::Nieuwe ingrediënten uit facturen': 'management',
