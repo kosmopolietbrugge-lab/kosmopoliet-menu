@@ -1621,7 +1621,7 @@
      anders dan een verkeerd wachtwoord en verdient een andere boodschap. */
   function authUser(name, pass) {
     return api('POST', '/auth/login', { name: name, pass: pass })
-      .then(function (r) { setSession(r.user); refreshUsers(); try { if (window.KosmoSync && window.KosmoSync.restart) window.KosmoSync.restart(); } catch (e) {} return r.user; })
+      .then(function (r) { zetNogAfmelden(false); setSession(r.user); refreshUsers(); try { if (window.KosmoSync && window.KosmoSync.restart) window.KosmoSync.restart(); } catch (e) {} return r.user; })
       .catch(function (e) { if (e.status === 401) return null; throw e; });
   }
 
@@ -1629,6 +1629,8 @@
   // ingetrokken sessie of een gewijzigde rol meteen doorwerkt.
   function whoAmI() {
     var voor = getSession();
+    // Afgemeld tijdens een panne: de server weet dat nog niet, en zou dit toestel anders vanzelf weer aanmelden.
+    if (moetNogAfmelden()) return api('POST', '/auth/logout', {}).then(function () { zetNogAfmelden(false); return null; }, function () { return null; });
     return api('GET', '/auth/me').then(function (r) {
       setSession(r.user);
       // Andere rol dan bij de vorige start: de sync opnieuw, zodat wat afgeschermd is meteen verdwijnt of verschijnt.
@@ -1647,14 +1649,19 @@
   function removeUser(id) {
     return api('DELETE', '/crew/user/' + encodeURIComponent(id)).then(function () { return refreshUsers(); });
   }
+  // Eerst versturen wat dit toestel nog niet doorgegeven heeft (v0.156.0), dan pas afmelden: daarna mag het niet meer.
+  function eerstVersturen() { try { if (window.KosmoSync && window.KosmoSync.voorAfmelden && window.KosmoSync.wacht()) return window.KosmoSync.voorAfmelden(6000).catch(function () {}); } catch (e) {} return Promise.resolve(); }
+  var NOGAFM = 'kosmo-toestel-nog-afmelden';
+  function moetNogAfmelden() { try { return localStorage.getItem(NOGAFM) === '1'; } catch (e) { return false; } }
+  function zetNogAfmelden(aan) { try { if (aan) localStorage.setItem(NOGAFM, '1'); else localStorage.removeItem(NOGAFM); } catch (e) {} }
   function logoutServer() {
-    return api('POST', '/auth/logout', {}).catch(function () {}).then(function () { clearSession(); saveRoster([]); try { if (window.KosmoSync && window.KosmoSync.opruimen) return window.KosmoSync.opruimen(); } catch (e) {} });
+    return eerstVersturen().then(function () { return api('POST', '/auth/logout', {}); }).then(function () { zetNogAfmelden(false); }, function () { zetNogAfmelden(true); }).then(function () { clearSession(); saveRoster([]); try { if (window.KosmoSync && window.KosmoSync.opruimen) return window.KosmoSync.opruimen(); } catch (e) {} });
   }
   /* Afmelden omdat de app op een computer gesloten was (js/venster-sessie.js, v0.139.0). Zoals logoutServer, maar alleen als de
      Kissing Karrots Server echt antwoordt: is hij onbereikbaar, dan blijft de lokale aanmelding staan (offline niemand buitensluiten).
      Geeft een belofte: true als er afgemeld is. */
   function afmeldenNaSluiten() {
-    return api('POST', '/auth/logout', {}).then(function () {
+    return eerstVersturen().then(function () { return api('POST', '/auth/logout', {}); }).then(function () {
       clearSession(); saveRoster([]);
       try { if (window.KosmoSync && window.KosmoSync.opruimen) return window.KosmoSync.opruimen().then(function () { return true; }); } catch (e) {}
       return true;
