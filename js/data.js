@@ -714,9 +714,36 @@
   function placeOrder(table, basketLines, allergie) {
     const src = (basketLines && basketLines.length) ? basketLines : getBasket(table);
     if (!src.length) return null;
-    const bonTekst = bonAllergie(allergie);
     // Activatiepoort: enkel bestellen op een door de bediening geactiveerde tafel (gratis tafels uitgezonderd)
     if (!isFreeTable(table) && !isTableActive(table)) return { error: 'not_active', table: String(table) };
+    const order = _nieuweOrder(table, src, allergie, NOTE_MAX);
+    const all = loadOrders(); all.push(order); saveOrders(all);
+    clearBasket(table);
+    return order;
+  }
+  /* De bediening neemt zelf een bestelling op (v0.159.0, js/bestelling-opnemen.js). Verschil met een gast: de tafel wordt meteen
+     geactiveerd, een opmerking mag langer zijn, een regel kan een eigen gang hebben, en de bestelling is meteen bevestigd (één keer
+     bewaren: keuken en bar zien ze nooit half). Het mandje dat de gasten op hun gsm aan het vullen zijn, blijft staan.
+     lines = [{ id, qty, note, course }] ; opt = { persons, allergie, door }. Geeft de bestelling, of { error: 'empty' | 'persons' }. */
+  const STAFF_NOTE_MAX = 80;
+  function takeOrder(table, lines, opt) {
+    opt = opt || {}; table = String(table);
+    const src = (lines || []).map(function (l) { return Object.assign({}, l, { qty: Math.max(0, Math.min(99, parseInt(l && l.qty, 10) || 0)) }); }).filter(function (l) { return l.qty && getItem(l.id); });
+    if (!src.length) return { error: 'empty' };
+    const persons = parseInt(opt.persons, 10) || getPersons(table);
+    if (!(persons > 0)) return { error: 'persons' };
+    if (!isFreeTable(table)) activateTable(table);
+    const order = _nieuweOrder(table, src, opt.allergie, STAFF_NOTE_MAX);
+    order.bron = 'zaal'; if (opt.door) order.door = String(opt.door).slice(0, 40);
+    const all = loadOrders(); all.push(order);
+    all.forEach(function (o) { if (String(o.table) === table && o.status !== 'closed') o.persons = persons; });
+    const extra = _bevestig(all, order);
+    saveOrders(all);
+    if (extra) addChat('system', 'Tafel ' + table + ' — nieuwe items toegevoegd');
+    return order;
+  }
+  function _nieuweOrder(table, src, allergie, noteMax) {
+    const bonTekst = bonAllergie(allergie);
     const now = Date.now();
     const cats = load().categories;
     const isStaff = isFreeTable(table); // tafel 0 = personeel · crew = gratis
@@ -734,21 +761,25 @@
       return {
         id: uid('ol'), itemId: l.id, name: it.name || 'Onbekend',
         dest: dest, qty: l.qty || 1, price: eff, priceOrig: promoOn ? full : null, promoPct: promoOn ? promoActivePct(it) : 0,
-        note: bonTekst ? bonTekst + (l.note ? ' · ' + String(l.note).slice(0, NOTE_MAX) : '') : (l.note || '').slice(0, NOTE_MAX),
-        course: dest === 'bar' ? 1 : (Number(it.course) > 0 ? Number(it.course) : (cat && cat.course ? cat.course : 1)),
+        note: bonTekst ? bonTekst + (l.note ? ' · ' + String(l.note).slice(0, noteMax) : '') : (l.note || '').slice(0, noteMax),
+        course: dest === 'bar' ? 1 : Number(l.course) > 0 ? Math.min(9, Math.round(Number(l.course))) : (Number(it.course) > 0 ? Number(it.course) : (cat && cat.course ? cat.course : 1)),
         vatCode: vatCodeFor(it), vatRate: vatRate(vatCodeFor(it)), paidQty: 0,
         progress: 'blue', confirmed: false, done: false, voided: false,
       };
     });
-    const order = { id: uid('ord'), table: String(table), staff: isStaff, sessionId: sessionId, persons: persons, createdAt: now, confirmedAt: null, status: 'to_confirm', lines: lines };
-    const all = loadOrders(); all.push(order); saveOrders(all);
-    clearBasket(table);
-    return order;
+    return { id: uid('ord'), table: String(table), staff: isStaff, sessionId: sessionId, persons: persons, createdAt: now, confirmedAt: null, status: 'to_confirm', lines: lines };
   }
 
   function confirmOrder(id) {
     const all = loadOrders(); const o = all.find(x => x.id === id); if (!o) return null;
     if (!(o.persons > 0)) return null; // zaal moet eerst aantal personen invoeren
+    const extra = _bevestig(all, o);
+    saveOrders(all);
+    if (extra) { addChat('system', 'Tafel ' + o.table + ' — nieuwe items toegevoegd'); }
+    return o;
+  }
+  // Zet een bestelling in 'all' op bevestigd (bewaart niet). Geeft true als de keuken voor deze tafel al iets had en er nu iets bijkomt.
+  function _bevestig(all, o) {
     o.status = 'open'; o.confirmedAt = Date.now();
     var kitchen = o.lines.filter(function (l) { return !l.voided && l.dest !== 'bar'; });
     var minC = kitchen.length ? Math.min.apply(null, kitchen.map(function (l) { return l.course; })) : 1;
@@ -761,9 +792,7 @@
     });
     var hadKitchen = all.some(function (x) { return x !== o && String(x.table) === String(o.table) && x.status === 'open' && x.lines.some(function (l) { return l.confirmed && !l.voided && l.dest !== 'bar'; }); });
     var newKitchen = o.lines.some(function (l) { return !l.voided && l.dest !== 'bar'; });
-    saveOrders(all);
-    if (hadKitchen && newKitchen) { addChat('system', 'Tafel ' + o.table + ' — nieuwe items toegevoegd'); }
-    return o;
+    return hadKitchen && newKitchen;
   }
   // FOH tikt 'volgende gang': laagste nog-blauwe gang van de tafel wordt groen (bij keuken)
   function advanceCourse(table) {
@@ -2471,7 +2500,7 @@
     VAT_RATES, getItems, getItem, addItem, updateItem, removeItem, setAvailable, setArchived, getDrinkItems, effectivePrice, itemCourse,
     promoInfo, promoActivePct, promoDefaultUntil, promoToInput, promoFromInput, promoUntilLabel, getPromoReport, addItemCategory,
     removeItemCategory, moveItem, placeholder, imgFor, tintFor, resolveImg, putImage, delImage, ready, loadImages, setMediaMode, onImage,
-    putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, subscribe, broadcast, emit, placeOrder,
+    putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, subscribe, broadcast, emit, placeOrder, takeOrder,
     getOrder, getTableOrders, confirmOrder, updateLine, setLineCourse, setLineQty, voidLine, setLinePrice, getKitchenLines, getBarLines,
     getPendingOrders, advanceCourse, getActiveTableNumbers, getTableStatus, getOpenBill, closeTable, getPersons, setPersons, settleBill,
     getPayments, getDayPayments, getLiveReport, getDaySessions, closeDay, archiveOldOrders, archiveOldPayments, getAllPayments, loadOrdersInRange, loadOrderArchief, getReports,
