@@ -54,6 +54,21 @@
     if (y === 1) return s;
     return (y && y[i]) || null;
   }
+  // Met de hand (v0.161.0): per taal een vertaling voor één tekst. Leeg, of gelijk aan wat de ingebouwde lijst al geeft,
+  // = geen eigen vertaling voor die taal. Talen die niet in 'per' staan, blijven zoals ze waren.
+  function zetVertaling(D, s, per) {
+    s = norm(s); if (!s || !per) return false;
+    var v = (D.getVisual && D.getVisual()) || {}, kv = Object.assign({}, v.kaartVertaling || {}), cur = Object.assign({}, kv[s] || {});
+    var b = basis(), y = b[s] != null ? b[s] : b[s.replace(NUM, '{n}')];
+    TALEN.forEach(function (l, i) {
+      if (!Object.prototype.hasOwnProperty.call(per, l)) return;
+      var x = norm(per[l]).slice(0, 600), uitBasis = y === 1 ? s : ((y && y[i]) || '');
+      if (!x || x === uitBasis) delete cur[l]; else cur[l] = x;
+    });
+    if (Object.keys(cur).length) kv[s] = cur; else delete kv[s];
+    D.setVisual({ kaartVertaling: kv });
+    return true;
+  }
   // Teksten die in minstens één taal nog geen vertaling hebben.
   function ontbrekend(D) {
     return teksten(D).filter(function (s) { return TALEN.some(function (l) { return !vind(D, s, l); }); });
@@ -139,5 +154,5 @@
     return volgende();
   }
 
-  window.KosmoKaartVertaling = { TALEN: TALEN, delen: delen, teksten: teksten, vind: vind, ontbrekend: ontbrekend, toepassen: toepassen, aiPakket: aiPakket, aiLees: aiLees, vertaalMetAI: vertaalMetAI };
+  window.KosmoKaartVertaling = { TALEN: TALEN, delen: delen, teksten: teksten, vind: vind, ontbrekend: ontbrekend, zetVertaling: zetVertaling, toepassen: toepassen, aiPakket: aiPakket, aiLees: aiLees, vertaalMetAI: vertaalMetAI };
 })();

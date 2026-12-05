@@ -829,11 +829,86 @@
   function setLineQty(orderId, lineId, qty) {
     const f = _find(orderId, lineId); if (!f) return null;
     qty = parseInt(qty, 10) || 0;
+    // Een bevestigde regel (naar keuken of bar) wordt nooit gewist (v0.162.0, MB 29-04-2024 art. 41-42): 0 = annuleren, minder = de rest annuleren.
+    if (f.l.confirmed && !f.l.voided) {
+      if (qty <= 0) { voidLine(orderId, lineId); return _find(orderId, lineId).o; }
+      if (qty < f.l.qty) _logAnnulatie({ soort: 'item', tafel: String(f.o.table), naam: f.l.name, qty: f.l.qty - qty, bedrag: round2((f.l.qty - qty) * (Number(f.l.price) || 0)) });
+    }
     if (qty <= 0) { f.o.lines = f.o.lines.filter(x => x.id !== lineId); }
     else f.l.qty = qty;
     saveOrders(f.all); return f.o;
   }
-  function voidLine(orderId, lineId) { return updateLine(orderId, lineId, { voided: true }); }
+  // Annuleren = de regel blijft staan met voided (nooit wissen). Was ze al bevestigd, dan komt ze in het annulatielogboek (v0.162.0).
+  function voidLine(orderId, lineId, door) {
+    const f = _find(orderId, lineId); if (!f) return null;
+    if (f.l.voided) return f.l;
+    var rest = (Number(f.l.qty) || 0) - (Number(f.l.paidQty) || 0);
+    if (f.l.confirmed && rest > 0) _logAnnulatie({ soort: 'item', tafel: String(f.o.table), naam: f.l.name, qty: rest, bedrag: round2(rest * (Number(f.l.price) || 0)), door: door });
+    f.l.voided = true; f.l.voidedAt = Date.now(); var wie = door || _wieNu(); if (wie) f.l.voidedBy = wie;
+    saveOrders(f.all); return f.l;
+  }
+
+  /* ---------- Annulaties (v0.162.0) ----------
+     Elke geannuleerde regel die al bevestigd was (dus naar keuken of bar ging) en elke geannuleerde tafel komt in
+     kosmo-annulaties-v1: { id, dag, at, soort: 'item'|'tafel', tafel, naam, qty, bedrag, regels, wachtend, door, gks }.
+     Wet (MB 29 april 2024, art. 41-42): een geboekte regel wordt nooit gewist of veranderd; een annulatie is een extra negatieve regel.
+     gks: 'wacht' = nog niet aan de fiscale kassa doorgegeven. Zodra de kassakern gekoppeld is (_GKS-FDM/15_LOKET_KASSAKERN.md, opdracht
+     corrigeer), gaat elke annulatie als tegenregel naar de FDM (signOrder, negQuantityReason CORRECTION), en eindigt een volledig
+     geannuleerde tafel in een event Normal van 0 euro (art. 6). De server maakt er elke ochtend een rapport van voor management
+     (tools/annulatierapport.js). Het logboek houdt 62 dagen bij; de rapporten blijven in het berichtenarchief. */
+  var ANNUL_KEY = 'kosmo-annulaties-v1', ANNUL_DAGEN = 62;
+  function loadAnnulaties() { try { var a = JSON.parse(localStorage.getItem(ANNUL_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function _wieNu() { try { var u = typeof window !== 'undefined' && window.currentUser; return u && u.name ? String(u.name) : ''; } catch (e) { return ''; } }
+  function _logAnnulatie(e) {
+    var nu = Date.now(), grens = businessDate(nu - ANNUL_DAGEN * 86400000);
+    var lijst = loadAnnulaties().filter(function (x) { return x && x.dag >= grens; });
+    e.id = uid('an') + nu.toString(36); e.at = nu; e.dag = businessDate(nu); e.door = e.door || _wieNu(); e.gks = 'wacht';
+    lijst.push(e);
+    try { localStorage.setItem(ANNUL_KEY, JSON.stringify(lijst)); } catch (er) {}
+    try { emit('data'); } catch (er) {}
+    return e;
+  }
+  function getAnnulaties(dag) { return loadAnnulaties().filter(function (x) { return x && (!dag || x.dag === dag); }); }
+  // Wat er op een tafel nog openstaat en dus geannuleerd zou worden: bevestigde regels (niet betaald) en bestellingen die nog wachten.
+  function tableCancelPreview(table) {
+    var t = String(table), regels = [], wachtend = 0, bedrag = 0;
+    loadOrders().forEach(function (o) {
+      if (String(o.table) !== t || o.status === 'closed') return;
+      if (o.status === 'to_confirm') wachtend++;
+      o.lines.forEach(function (l) {
+        if (l.voided || !l.confirmed) return;
+        var rest = (Number(l.qty) || 0) - (Number(l.paidQty) || 0); if (rest <= 0) return;
+        var b = round2(rest * (Number(l.price) || 0)); regels.push({ naam: l.name, qty: rest, bedrag: b }); bedrag += b;
+      });
+    });
+    return { regels: regels, wachtend: wachtend, bedrag: round2(bedrag), leeg: !regels.length && !wachtend };
+  }
+  /* Tafel annuleren (v0.162.0): alles wat nog niet betaald is, wordt geannuleerd (niets gewist), de bestellingen gaan dicht,
+     de activatie, de rekeningvraag en de koppeling met een reservatie vallen weg. De tafel is meteen vrij.
+     Een deels betaalde regel wordt gesplitst: het betaalde deel blijft, de rest komt als aparte geannuleerde regel. */
+  function cancelTable(table, door) {
+    var t = String(table), all = loadOrders(), now = Date.now(), wie = door || _wieNu(), pv = tableCancelPreview(t), n = 0;
+    all.forEach(function (o) {
+      if (String(o.table) !== t || o.status === 'closed') return;
+      n++;
+      var extra = [];
+      o.lines.forEach(function (l) {
+        if (l.voided) return;
+        var betaald = Number(l.paidQty) || 0, rest = (Number(l.qty) || 0) - betaald; if (rest <= 0) return;
+        if (betaald > 0) { extra.push(Object.assign({}, l, { id: uid('ln'), qty: rest, paidQty: 0, voided: true, voidedAt: now, voidedBy: wie })); l.qty = betaald; return; }
+        l.voided = true; l.voidedAt = now; if (wie) l.voidedBy = wie;
+      });
+      o.lines = o.lines.concat(extra);
+      o.status = 'closed'; o.closedAt = now; o.geannuleerd = true; if (wie) o.geannuleerdDoor = wie;
+    });
+    if (n) saveOrders(all);
+    try { setBillNote(t, ''); } catch (e) {}
+    try { clearBillRequest(t); } catch (e) {}
+    try { clearTableLink(t); } catch (e) {}
+    deactivateTable(t);
+    if (!pv.leeg) _logAnnulatie({ soort: 'tafel', tafel: t, regels: pv.regels, qty: pv.regels.reduce(function (s, r) { return s + r.qty; }, 0), bedrag: pv.bedrag, wachtend: pv.wachtend, door: wie });
+    return { bestellingen: n, regels: pv.regels, wachtend: pv.wachtend, bedrag: pv.bedrag };
+  }
   // handmatige prijsaanpassing (korting) op een geserveerd/besteld item (per stuk)
   function setLinePrice(orderId, lineId, price) {
     const f = _find(orderId, lineId); if (!f) return null;
@@ -1730,11 +1805,11 @@
   /* ---------- To-do's en berichten per persoon (v0.112.0) ----------
      Woont op de Kissing Karrots Server (server-inbox.js), niet in de sync: elk toestel krijgt enkel de post van wie er
      aangemeld is. Hier enkel een laatste kopie in het geheugen (niet in localStorage: een gedeeld toestel bewaart niets). */
-  var _inbox = { items: [], verstuurd: [], team: [], at: 0 };
+  var _inbox = { items: [], verstuurd: [], archief: [], team: [], at: 0 };   // archief: v0.162.0, per dag te tonen
   function getTeamPost() { return _inbox; }
   function teamPostOpen() { return _inbox.items.filter(function (i) { return !i.klaar; }).length; }
-  function loadTeamPost() { return api('GET', '/crew/inbox').then(function (j) { _inbox = { items: j.items || [], verstuurd: j.verstuurd || [], team: j.team || [], at: Date.now() }; try { emit('inbox'); } catch (e) {} return _inbox; }); }
-  function clearTeamPost() { _inbox = { items: [], verstuurd: [], team: [], at: 0 }; try { emit('inbox'); } catch (e) {} }
+  function loadTeamPost() { return api('GET', '/crew/inbox').then(function (j) { _inbox = { items: j.items || [], verstuurd: j.verstuurd || [], archief: j.archief || [], team: j.team || [], at: Date.now() }; try { emit('inbox'); } catch (e) {} return _inbox; }); }
+  function clearTeamPost() { _inbox = { items: [], verstuurd: [], archief: [], team: [], at: 0 }; try { emit('inbox'); } catch (e) {} }
   function sendTeamPost(soort, aan, tekst, tegen) { return api('POST', '/crew/inbox', { soort: soort, aan: aan, tekst: tekst, tegen: tegen || '' }).then(function (r) { return loadTeamPost().then(function () { return r; }); }); }
   function setTeamPostDone(id, klaar) { return api('POST', '/crew/inbox/' + encodeURIComponent(id) + '/klaar', { klaar: klaar !== false }).then(loadTeamPost); }
   function removeTeamPost(id) { return api('DELETE', '/crew/inbox/' + encodeURIComponent(id)).then(loadTeamPost); }
@@ -2501,7 +2576,7 @@
     promoInfo, promoActivePct, promoDefaultUntil, promoToInput, promoFromInput, promoUntilLabel, getPromoReport, addItemCategory,
     removeItemCategory, moveItem, placeholder, imgFor, tintFor, resolveImg, putImage, delImage, ready, loadImages, setMediaMode, onImage,
     putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, subscribe, broadcast, emit, placeOrder, takeOrder,
-    getOrder, getTableOrders, confirmOrder, updateLine, setLineCourse, setLineQty, voidLine, setLinePrice, getKitchenLines, getBarLines,
+    getOrder, getTableOrders, confirmOrder, updateLine, setLineCourse, setLineQty, voidLine, getAnnulaties, tableCancelPreview, cancelTable, setLinePrice, getKitchenLines, getBarLines,
     getPendingOrders, advanceCourse, getActiveTableNumbers, getTableStatus, getOpenBill, closeTable, getPersons, setPersons, settleBill,
     getPayments, getDayPayments, getLiveReport, getDaySessions, closeDay, archiveOldOrders, archiveOldPayments, getAllPayments, loadOrdersInRange, loadOrderArchief, getReports,
     computeReport, getPaymentMethods, addPaymentMethod, removePaymentMethod, restoreSession, getPaymentTypeMap, payTypeFor, setPaymentType,
