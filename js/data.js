@@ -2130,6 +2130,11 @@
     ],
     // ----- Per-weekdag reserveringsconfig -----
     slotInterval: 15,                    // interval van tijdkeuzes (min): 5/10/15/...
+    // v0.171.0 (eigenaar 9/12/2026: "zoals Zenchef nu, maar helemaal aanpasbaar"). Per weekdag of datum te overschrijven met
+    // lastArrival; in de modus 'double' kan een weekdag ook vaste rondes krijgen (turns: ['18:00','20:15']).
+    lastArrival: '20:30',                // laatste aankomstuur; nooit later dan de keukensluiting
+    maxCoversPerSlot: 10,                // max personen die in hetzelfde tijdslot aankomen (enkel 'per uur'); 0 = geen grens
+    maxCoversOnline: 10,                 // grootste groep die gasten zelf online boeken; groter = bellen of mailen; 0 = geen grens
     // mode: 'hourly' = open per uur (flexibel, 1 bezetting) | 'double' = vaste seatingmomenten (2 turns)
     weekdays: {                          // 0=zo,1=ma,...6=za
       0: { open: false },
@@ -2199,12 +2204,14 @@
       t = String(t); if (isReservable(t) && !occ[t]) { var cap = tableSeatsMaxOf(t); if (cap >= pax) cands.push({ tables: [t], waste: cap - pax, n: 1, pref: orderIdx(t) }); }
     });
     // samenvoegen: minimale aaneengesloten vrije reeks per startpunt binnen elke reeks
+    // v0.171.0: enkel tafels die echt op het tafelplan staan (een reeks kan nog een oude naam bevatten)
+    var bestaat = {}; getTables().forEach(function (t) { bestaat[String(t)] = true; });
     (getTableCfg().groups || []).forEach(function (grp) {
       for (var s = 0; s < grp.length; s++) {
         var run = [], cap = 0;
         for (var j = s; j < grp.length; j++) {
           var t = String(grp[j]);
-          if (isReservable(t) && !occ[t]) { run.push(t); cap += tableSeatsOf(t); if (cap >= pax) { cands.push({ tables: run.slice(), waste: cap - pax, n: run.length, pref: orderIdx(run[0]) }); break; } }
+          if (bestaat[t] && isReservable(t) && !occ[t]) { run.push(t); cap += tableSeatsOf(t); if (cap >= pax) { cands.push({ tables: run.slice(), waste: cap - pax, n: run.length, pref: orderIdx(run[0]) }); break; } }
           else break;
         }
       }
@@ -2346,31 +2353,58 @@
   }
   function toggleResvClosed(date) { return setResvClosed(date, !isResvClosed(date)); }
 
-  // Beschikbaarheid o.b.v. de per-dag config: 'hourly' = per interval tot keukensluiting;
-  // 'double' = vaste turns die elk volledig binnen de keukenuren passen.
-  function availability(date, covers) {
-    covers = parseInt(covers, 10) || 1; var st = getResvSettings();
+  /* Beschikbaarheid o.b.v. de per-dag config (herschreven in v0.171.0).
+     - Tijdsloten lopen van het openingsuur tot het laatste aankomstuur (lastArrival, nooit later dan de keukensluiting).
+       Tot v0.170.0 moest een vaste ronde volledig vóór de keukensluiting eindigen: op vr/za bleef zo enkel 17u30 over.
+     - 'hourly' = elk interval; 'double' = vaste rondes (turns van die dag, of om de seatingduur vanaf het openingsuur).
+     - Een slot is pas vrij als (1) er genoeg plaatsen over zijn binnen de capaciteit, (2) het slot zijn grens van aankomsten niet
+       overschrijdt (enkel 'per uur'), en (3) er echt een tafel (of samengevoegde reeks) vrij is.
+     opts.online = de vraag komt van de gastenpagina: groepen boven maxCoversOnline en tijden die al voorbij zijn, vallen weg. */
+  function availability(date, covers, opts) {
+    opts = opts || {}; covers = parseInt(covers, 10) || 1; var st = getResvSettings();
     var cfg = getDayConfig(date);
     var out = { date: date, open: true, reason: '', mode: cfg.mode, services: [] };
     var maxAdv = parseInt(st.maxAdvanceDays, 10) || 120;
-    if (_daysBetween(businessDate(Date.now()), date) > maxAdv) { out.open = false; out.reason = 'Nog niet open voor reservaties (max ' + maxAdv + ' dagen vooruit)'; return out; }
+    var vandaag = businessDate(Date.now());
+    if (opts.online && date < vandaag) { out.open = false; out.reason = 'Deze dag is voorbij'; return out; }
+    var maxOnline = parseInt(st.maxCoversOnline, 10) || 0;
+    if (opts.online && maxOnline && covers > maxOnline) { out.open = false; out.tooBig = true; out.reason = 'Voor groepen vanaf ' + (maxOnline + 1) + ' personen: bel of mail ons'; return out; }
+    if (_daysBetween(vandaag, date) > maxAdv) { out.open = false; out.reason = 'Nog niet open voor reservaties (max ' + maxAdv + ' dagen vooruit)'; return out; }
     if (isResvClosed(date)) { out.open = false; out.reason = 'Reservaties gesloten voor deze dag'; return out; }
     if (!cfg.open) { out.open = false; out.reason = 'Gesloten deze dag'; return out; }
     var dur = parseInt(st.seatingDuration, 10) || 150;
     var interval = parseInt(st.slotInterval, 10) || 15;
     var cap = st.capacityPerService || 40;
+    var perSlot = parseInt(st.maxCoversPerSlot, 10) || 0;
     var openMin = _toMin(cfg.openTime);
     var kitchenMin = _endMin(cfg.kitchenClose, openMin);
+    var lastArr = cfg.lastArrival || st.lastArrival;
+    var lastMin = lastArr ? Math.min(_endMin(lastArr, openMin), kitchenMin) : kitchenMin;
+    if (lastMin < openMin) lastMin = openMin;
     var dayResv = getReservations({ date: date }).filter(function (r) { return r.status !== 'cancelled' && r.status !== 'no_show' && r.status !== 'waitlist'; });
     function remainingAt(t) { var used = 0, ns = t, ne = t + dur; dayResv.forEach(function (r) { if (r.override) return; var rs = _toMin(r.time), re = rs + (r.durationMin || dur); if (rs < ne && re > ns) used += (r.covers || 0); }); return cap - used; }
+    function arrivalsIn(t) { var n = 0; dayResv.forEach(function (r) { var rs = _toMin(r.time); if (rs >= t && rs < t + interval) n += (r.covers || 0); }); return n; }
     var slots = [], starts = [];
     if (cfg.mode === 'double') {
-      for (var tt = openMin; tt + dur <= kitchenMin; tt += dur) starts.push(tt);
-      if (!starts.length) starts.push(openMin);
+      var turns = (Array.isArray(cfg.turns) ? cfg.turns : []).map(function (x) { return _endMin(x, openMin); }).filter(function (m) { return m >= openMin && m <= kitchenMin; });
+      if (turns.length) starts = turns.sort(function (a, b) { return a - b; });
+      else for (var tt = openMin; tt <= lastMin; tt += dur) starts.push(tt);
     } else {
-      for (var t2 = openMin; t2 <= kitchenMin; t2 += interval) starts.push(t2);
+      for (var t2 = openMin; t2 <= lastMin; t2 += interval) starts.push(t2);
     }
-    starts.forEach(function (t) { var rem = remainingAt(t); slots.push({ time: _fromMin(t), remaining: rem, ok: rem >= covers }); });
+    var nuMin = -1;
+    if (opts.online && date === vandaag) { var nu = new Date(); nuMin = nu.getHours() * 60 + nu.getMinutes(); if (nuMin < 6 * 60) nuMin += 1440; }
+    var tafelDuur = durationForCovers(covers);
+    starts.forEach(function (t) {
+      if (t <= nuMin) return;
+      var tijd = _fromMin(t), rem = remainingAt(t);
+      var slotLeft = (perSlot && cfg.mode !== 'double') ? perSlot - arrivalsIn(t) : null;
+      var tafels = (rem >= covers && (slotLeft == null || slotLeft >= covers)) ? autoAssignTable({ date: date, time: tijd, covers: covers, durationMin: tafelDuur }) : [];
+      var s = { time: tijd, remaining: rem, ok: tafels.length > 0, tables: tafels };
+      if (slotLeft != null) s.slotLeft = slotLeft;
+      if (!s.ok) s.why = rem < covers ? 'vol' : (slotLeft != null && slotLeft < covers) ? 'slot' : 'tafel';
+      slots.push(s);
+    });
     out.services.push({ id: 'day', name: cfg.mode === 'double' ? 'Vaste seatings' : 'Doorlopend', capacity: cap, slots: slots });
     return out;
   }
