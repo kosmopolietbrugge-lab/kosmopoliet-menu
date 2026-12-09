@@ -712,15 +712,23 @@
     return lijst.length ? (a.soort === 'intolerantie' ? 'INTOLERANTIE: ' : 'ALLERGIE: ') + lijst.map(naam).join(', ') : '';
   }
   function placeOrder(table, basketLines, allergie) {
-    const src = (basketLines && basketLines.length) ? basketLines : getBasket(table);
-    if (!src.length) return null;
+    const src0 = (basketLines && basketLines.length) ? basketLines : getBasket(table);
+    if (!src0.length) return null;
     // Activatiepoort: enkel bestellen op een door de bediening geactiveerde tafel (gratis tafels uitgezonderd)
     if (!isFreeTable(table) && !isTableActive(table)) return { error: 'not_active', table: String(table) };
+    // Een gerecht dat niet (meer) op de kaart staat (oud mandje op een gsm, kaartrecept opnieuw gepubliceerd met een nieuwe code)
+    // ging vroeger als "Onbekend" aan € 0 naar de keuken. Nu: niet doorsturen, en de bar weet het (v0.168.0).
+    const src = src0.filter(function (l) { return l && getItem(l.id); });
+    const weg = src0.length - src.length;
+    if (weg) addChat('system', 'Tafel ' + table + ' — ' + weg + ' gerecht(en) stond(en) niet meer op de kaart en ging(en) niet door. Vraag het na bij de gast.');
+    if (!src.length) { clearBasket(table); return { error: 'unknown', table: String(table) }; }
     const order = _nieuweOrder(table, src, allergie, NOTE_MAX);
     const all = loadOrders(); all.push(order); saveOrders(all);
     clearBasket(table);
     return order;
   }
+  // Gang altijd als geheel getal 1..99 (een gang als tekst "2" uit oude kaartdata brak de vergelijkingen, v0.168.0).
+  function _gang(c) { var n = Math.round(Number(c)); return n > 0 ? Math.min(99, n) : 1; }
   /* De bediening neemt zelf een bestelling op (v0.159.0, js/bestelling-opnemen.js). Verschil met een gast: de tafel wordt meteen
      geactiveerd, een opmerking mag langer zijn, een regel kan een eigen gang hebben, en de bestelling is meteen bevestigd (één keer
      bewaren: keuken en bar zien ze nooit half). Het mandje dat de gasten op hun gsm aan het vullen zijn, blijft staan.
@@ -762,7 +770,7 @@
         id: uid('ol'), itemId: l.id, name: it.name || 'Onbekend',
         dest: dest, qty: l.qty || 1, price: eff, priceOrig: promoOn ? full : null, promoPct: promoOn ? promoActivePct(it) : 0,
         note: bonTekst ? bonTekst + (l.note ? ' · ' + String(l.note).slice(0, noteMax) : '') : (l.note || '').slice(0, noteMax),
-        course: dest === 'bar' ? 1 : Number(l.course) > 0 ? Math.min(9, Math.round(Number(l.course))) : (Number(it.course) > 0 ? Number(it.course) : (cat && cat.course ? cat.course : 1)),
+        course: dest === 'bar' ? 1 : Number(l.course) > 0 ? Math.min(9, _gang(l.course)) : _gang(Number(it.course) > 0 ? it.course : (cat && cat.course)),
         vatCode: vatCodeFor(it), vatRate: vatRate(vatCodeFor(it)), paidQty: 0,
         progress: 'blue', confirmed: false, done: false, voided: false,
       };
@@ -778,16 +786,33 @@
     if (extra) { addChat('system', 'Tafel ' + o.table + ' — nieuwe items toegevoegd'); }
     return o;
   }
-  // Zet een bestelling in 'all' op bevestigd (bewaart niet). Geeft true als de keuken voor deze tafel al iets had en er nu iets bijkomt.
+  /* Zet een bestelling in 'all' op bevestigd (bewaart niet). Geeft true als de keuken voor deze tafel al iets had en er nu iets bijkomt.
+     Welke gang gaat meteen naar de keuken (groen) en welke wacht (blauw)?
+       - eerste bestelling van de tafel: de laagste gang;
+       - bijbestelling: elke gang die voor deze tafel al doorgestuurd is (een extra voorgerecht terwijl gang 1 loopt). Een hogere gang
+         wacht op "Volgende gang", net als de rest van die gang. Enkel als de keuken voor deze tafel klaar is, gaat de laagste nieuwe gang
+         meteen door (dessert na het hoofdgerecht). Vroeger ging de laagste gang van elke bijbestelling meteen door: het extra
+         hoofdgerecht stond "bezig" terwijl de rest van gang 2 nog wachtte, en het dessert liep door het hoofdgerecht (v0.168.0). */
   function _bevestig(all, o) {
     o.status = 'open'; o.confirmedAt = Date.now();
     var kitchen = o.lines.filter(function (l) { return !l.voided && l.dest !== 'bar'; });
-    var minC = kitchen.length ? Math.min.apply(null, kitchen.map(function (l) { return l.course; })) : 1;
+    kitchen.forEach(function (l) { l.course = _gang(l.course); });
+    var bestaand = [];
+    all.forEach(function (x) { if (x !== o && String(x.table) === String(o.table) && x.status === 'open') x.lines.forEach(function (l) { if (l.confirmed && !l.voided && l.dest !== 'bar') bestaand.push(l); }); });
+    var vuur;
+    if (!bestaand.length) vuur = kitchen.length ? Math.min.apply(null, kitchen.map(function (l) { return l.course; })) : 1;
+    else {
+      var gevuurd = bestaand.filter(function (l) { return l.progress !== 'blue'; }).map(function (l) { return _gang(l.course); });
+      vuur = gevuurd.length ? Math.max.apply(null, gevuurd) : 0;
+      var klaar = bestaand.every(function (l) { return l.progress === 'red'; });
+      var hoger = kitchen.map(function (l) { return l.course; }).filter(function (c) { return c > vuur; });
+      if (klaar && hoger.length) vuur = Math.min.apply(null, hoger);
+    }
     o.lines.forEach(function (l) {
       if (l.voided) return;
       l.confirmed = true;
-      // dranken/bar: geen gangen, meteen te serveren (groen). keuken: eerste gang groen, rest blauw
-      l.progress = (l.dest === 'bar') ? 'green' : ((l.course === minC) ? 'green' : 'blue');
+      // dranken/bar: geen gangen, meteen te serveren (groen). keuken: zie hierboven
+      l.progress = (l.dest === 'bar') ? 'green' : (l.course <= vuur ? 'green' : 'blue');
       l.done = false;
     });
     var hadKitchen = all.some(function (x) { return x !== o && String(x.table) === String(o.table) && x.status === 'open' && x.lines.some(function (l) { return l.confirmed && !l.voided && l.dest !== 'bar'; }); });
@@ -800,14 +825,14 @@
     var courses = {};
     all.forEach(function (o) {
       if (String(o.table) !== String(table) || o.status !== 'open') return;
-      o.lines.forEach(function (l) { if (l.voided || l.dest === 'bar') return; if (l.progress === 'blue') courses[l.course] = true; });
+      o.lines.forEach(function (l) { if (l.voided || l.dest === 'bar' || !l.confirmed) return; if (l.progress === 'blue') courses[_gang(l.course)] = true; });
     });
     var blue = Object.keys(courses).map(Number).sort(function (a, b) { return a - b; });
     if (!blue.length) return null;
     var next = blue[0];
     all.forEach(function (o) {
       if (String(o.table) !== String(table) || o.status !== 'open') return;
-      o.lines.forEach(function (l) { if (!l.voided && l.course === next && l.progress === 'blue') l.progress = 'green'; });
+      o.lines.forEach(function (l) { if (!l.voided && l.dest !== 'bar' && l.confirmed && _gang(l.course) === next && l.progress === 'blue') { l.progress = 'green'; l.course = next; } });
     });
     saveOrders(all); return next;
   }
@@ -1041,7 +1066,7 @@
     const all = loadOrders(); var touched = false;
     all.forEach(function (o) {
       if (String(o.table) !== String(table) || o.status !== 'open') return;
-      o.lines.forEach(function (l) { if (l.voided || l.dest === 'bar' || !l.confirmed) return; if (l.course === course) { l.progress = progress; l.done = progress === 'red'; touched = true; } });
+      o.lines.forEach(function (l) { if (l.voided || l.dest === 'bar' || !l.confirmed) return; if (_gang(l.course) === _gang(course)) { l.course = _gang(l.course); l.progress = progress; l.done = progress === 'red'; touched = true; } });
     });
     if (touched) { saveOrders(all); }
     return touched;
@@ -1061,7 +1086,7 @@
     var cs = {};
     loadOrders().forEach(function (o) {
       if (String(o.table) !== String(table) || o.status !== 'open') return;
-      o.lines.forEach(function (l) { if (l.voided || l.dest === 'bar' || !l.confirmed) return; if (!cs[l.course]) cs[l.course] = { course: l.course, total: 0, red: 0, green: 0, blue: 0 }; cs[l.course].total++; cs[l.course][l.progress] = (cs[l.course][l.progress] || 0) + 1; });
+      o.lines.forEach(function (l) { if (l.voided || l.dest === 'bar' || !l.confirmed) return; var g = _gang(l.course); l = Object.assign({}, l, { course: g }); if (!cs[l.course]) cs[l.course] = { course: l.course, total: 0, red: 0, green: 0, blue: 0 }; cs[l.course].total++; cs[l.course][l.progress] = (cs[l.course][l.progress] || 0) + 1; });
     });
     return Object.keys(cs).map(function (k) { return cs[k]; }).sort(function (a, b) { return a.course - b.course; }).map(function (c) { c.status = c.red === c.total ? 'red' : (c.green > 0 ? 'green' : 'blue'); return c; });
   }
@@ -2085,6 +2110,7 @@
     tableSeatsMax: { '10': 3, '23': 12 },// uitzonderlijke max (bv. tafel 10 kan 3, tafel 23 tot 12)
     tableZones: {},                      // { tafelnummer: zone } — tafel-naar-zone toewijzing (gedeeld)
     tablePos: {},                        // { tafelnummer: {x,y} } — positie op de plattegrond in % (0-100), gedeeld
+    floorRatio: 2,                       // vorm van de plattegrond: hoogte / breedte (2 = twee keer zo lang als breed: de lange zaal, v0.168.0)
     freeTables: [],                      // tafels waarvan rekeningen op €0 komen (crew/personeel eet gratis)
     noReserve: [],                       // tafels die NIET online/automatisch reserveerbaar zijn (toog/terras soms, crew altijd)
     tableGroups: [                       // samenvoegbare (aaneengesloten) reeksen
@@ -2406,9 +2432,12 @@
       seatsMax: st.tableSeatsMax || {},
       zones: st.tableZones || {},
       pos: st.tablePos || {},
+      floorRatio: _floorRatio(st.floorRatio),
       groups: (st.tableGroups || []).map(function (g) { return g.map(String); }),
     };
   }
+  // Hoogte gedeeld door breedte van de plattegrond: 0,5 (breed) tot 4 (heel lang). Ongeldig = het standaard lange plan.
+  function _floorRatio(r) { r = Number(r); return isFinite(r) && r > 0 ? Math.max(0.5, Math.min(4, r)) : 2; }
   // typische zitplaatsen (voor bezetting/planning)
   function tableSeatsOf(t) { var c = getTableCfg(); t = String(t); return c.seats[t] != null ? parseInt(c.seats[t], 10) : c.defaultSeats; }
   // maximale zitplaatsen (uitzonderlijk, bv. tafel 10 -> 3, tafel 23 -> 12)
@@ -2491,11 +2520,18 @@
     if (!from || !to || from === to) return { moved: false, reason: 'same' };
     var all = loadOrders();
     var movedAny = false, hadConfirmed = false;
+    // Staat er op 'to' al een open tafel, dan schuiven de gasten aan: één sessie (één rekening), personen opgeteld (v0.168.0).
+    // Vroeger bleven het twee sessies op één tafelnummer: de rekening rekende met de personen van de eerste, de daghistoriek toonde twee tafels.
+    var doel = all.filter(function (o) { return String(o.table) === to && o.status !== 'closed'; });
+    var bron = all.filter(function (o) { return String(o.table) === from && o.status !== 'closed'; });
+    var samen = doel.length && bron.length ? { sid: doel[0].sessionId, pers: (doel[0].persons || 0) + (bron[0].persons || 0) } : null;
     all.forEach(function (o) {
       if (String(o.table) !== from || o.status === 'closed') return;
       o.table = to; o.movedFrom = from; movedAny = true;
+      if (samen) o.sessionId = samen.sid;
       if (o.lines.some(function (l) { return l.confirmed && !l.voided; })) hadConfirmed = true;
     });
+    if (samen) all.forEach(function (o) { if (String(o.table) === to && o.status !== 'closed') o.persons = samen.pers; });
     if (movedAny) saveOrders(all);
     // koppelingen meeverhuizen
     var lk = getTableLink(from); if (lk) { setTableLink(to, lk); clearTableLink(from); }
