@@ -2135,6 +2135,7 @@
     lastArrival: '20:30',                // laatste aankomstuur; nooit later dan de keukensluiting
     maxCoversPerSlot: 10,                // max personen die in hetzelfde tijdslot aankomen (enkel 'per uur'); 0 = geen grens
     maxCoversOnline: 10,                 // grootste groep die gasten zelf online boeken; groter = bellen of mailen; 0 = geen grens
+    telefoonZaak: '',                    // v0.172.0: telefoonnummer onderaan de reserveerpagina (leeg = enkel het mailadres)
     // mode: 'hourly' = open per uur (flexibel, 1 bezetting) | 'double' = vaste seatingmomenten (2 turns)
     weekdays: {                          // 0=zo,1=ma,...6=za
       0: { open: false },
