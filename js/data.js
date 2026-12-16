@@ -2524,7 +2524,9 @@
     weg.forEach(function (t) { delete a[t]; }); saveActive(a);
     return weg;
   }
-  function activateTable(t) { t = String(t); var a = loadActive(); if (!a[t]) { a[t] = Date.now(); saveActive(a); } return true; }
+  // Een verlopen activatie (vorige werkdag, niets open) telt niet meer als actief: dan opnieuw zetten. Voordien deed "Activeren" dan niets
+  // en kon de gast niet bestellen, tot iemand Service sloot en opnieuw opende (v0.180.2).
+  function activateTable(t) { t = String(t); var a = loadActive(); if (!a[t] || _activationStale(t, a[t])) { a[t] = Date.now(); saveActive(a); } return true; }
   function deactivateTable(t) { t = String(t); var a = loadActive(); if (a[t]) { delete a[t]; saveActive(a); } return true; }
   // een tafel is "in gebruik" als ze geactiveerd is OF openstaande bestellingen heeft
   function isTableInUse(t) { return isTableActive(t) || _openOrders(t).length > 0; }
