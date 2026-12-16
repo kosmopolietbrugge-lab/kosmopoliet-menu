@@ -665,6 +665,19 @@
     return uit;
   }
 
+  // Twee tafels worden één (v0.181.0): de aantallen tellen op. Een mandje heeft één regel per gerecht met een korte opmerking: passen twee
+  // opmerkingen er niet samen in, dan blijft die van 'a' staan en komt de andere in 'weg' (de bediening krijgt er een bericht over).
+  function voegMandjesSamen(a, b) {
+    const uit = normalizeBasket(a), weg = [];
+    normalizeBasket(b).forEach(function (l) {
+      const x = uit.find(function (y) { return y.id === l.id; });
+      if (!x) { uit.push(l); return; }
+      x.qty = Math.min(99, x.qty + l.qty);
+      if (l.note && x.note !== l.note) { const samen = x.note ? x.note + ' + ' + l.note : l.note; if (samen.length <= NOTE_MAX) x.note = samen; else weg.push({ id: l.id, note: l.note }); }
+    });
+    return { lines: uit, weg: weg };
+  }
+
   /* ============================================================
      Orders + service system (Fase 3 - bestelworkflow)
      One shared communication instrument with two sides:
@@ -711,7 +724,8 @@
     };
     return lijst.length ? (a.soort === 'intolerantie' ? 'INTOLERANTIE: ' : 'ALLERGIE: ') + lijst.map(naam).join(', ') : '';
   }
-  function placeOrder(table, basketLines, allergie) {
+  // opt.gastSinds (v0.181.0): sinds wanneer deze gsm aan de tafel zit; nodig als de bestelling een verhuizing kruist (zie schuifNakomers).
+  function placeOrder(table, basketLines, allergie, opt) {
     const src0 = (basketLines && basketLines.length) ? basketLines : getBasket(table);
     if (!src0.length) return null;
     // Activatiepoort: enkel bestellen op een door de bediening geactiveerde tafel (gratis tafels uitgezonderd)
@@ -723,6 +737,7 @@
     if (weg) addChat('system', 'Tafel ' + table + ' — ' + weg + ' gerecht(en) stond(en) niet meer op de kaart en ging(en) niet door. Vraag het na bij de gast.');
     if (!src.length) { clearBasket(table); return { error: 'unknown', table: String(table) }; }
     const order = _nieuweOrder(table, src, allergie, NOTE_MAX);
+    if (opt && opt.gastSinds > 0) order.gastSinds = opt.gastSinds;
     const all = loadOrders(); all.push(order); saveOrders(all);
     clearBasket(table);
     return order;
@@ -930,6 +945,7 @@
     try { setBillNote(t, ''); } catch (e) {}
     try { clearBillRequest(t); } catch (e) {}
     try { clearTableLink(t); } catch (e) {}
+    try { clearBasket(t); } catch (e) {}
     deactivateTable(t);
     if (!pv.leeg) _logAnnulatie({ soort: 'tafel', tafel: t, regels: pv.regels, qty: pv.regels.reduce(function (s, r) { return s + r.qty; }, 0), bedrag: pv.bedrag, wachtend: pv.wachtend, door: wie });
     return { bestellingen: n, regels: pv.regels, wachtend: pv.wachtend, bedrag: pv.bedrag };
@@ -1582,10 +1598,11 @@
       if (o.status !== 'closed' || !o.closedAt || !_isTodayMs(o.closedAt)) return;
       var sid = o.sessionId || ('s' + o.table + '-' + o.closedAt);
       if (!bySid[sid]) { bySid[sid] = { sessionId: sid, table: o.table, persons: o.persons || 0, openedAt: o.createdAt, closedAt: o.closedAt, lines: [] }; order.push(sid); }
+      if (o.vorigeSessie) (bySid[sid].vorige = bySid[sid].vorige || []).push(o.vorigeSessie); // aangeschoven tafel: haar deelbetalingen horen erbij (v0.181.0)
       var e = bySid[sid]; e.persons = Math.max(e.persons, o.persons || 0); e.openedAt = Math.min(e.openedAt, o.createdAt); e.closedAt = Math.max(e.closedAt, o.closedAt);
       o.lines.forEach(function (l) { e.lines.push(l); });
     });
-    order.forEach(function (sid) { bySid[sid].payments = pays.filter(function (p) { return p.sessionId === sid; }); });
+    order.forEach(function (sid) { bySid[sid].payments = pays.filter(function (p) { return p.sessionId === sid || (bySid[sid].vorige || []).indexOf(p.sessionId) >= 0; }); });
     return order.map(function (k) { return bySid[k]; }).sort(function (a, b) { return b.closedAt - a.closedAt; });
   }
 
@@ -1672,7 +1689,7 @@
       if (e.key === OKEY) cb('orders', {});
       if (e.key === CKEY) cb('chat', {});
       if (e.key === TKEY) cb('tables', {});
-      if (e.key === AKEY) cb('tables', {});
+      if (e.key === AKEY || e.key === VKEY) cb('tables', {});
       if (e.key === TODOKEY) cb('todos', {});
       if (e.key === EXTRAKEY) cb('extrahours', {});
     });
@@ -2420,7 +2437,14 @@
   function getTableLink(table) { var d = load(); return (d.tableLinks && d.tableLinks[String(table)]) || null; }
   function setTableLink(table, link) { var d = load(); d.tableLinks = d.tableLinks || {}; d.tableLinks[String(table)] = Object.assign({}, d.tableLinks[String(table)] || {}, link || {}); save(d); }
   function clearTableLink(table) { var d = load(); if (d.tableLinks && d.tableLinks[String(table)]) { delete d.tableLinks[String(table)]; save(d); } }
-  function _onTableClosed(table) { try { deactivateTable(table); } catch (e) {} var lk = getTableLink(table); if (lk) { if (lk.reservationId) { try { setReservationStatus(lk.reservationId, 'completed'); } catch (e) {} } clearTableLink(table); } }
+  function _onTableClosed(table) {
+    try { deactivateTable(table); } catch (e) {}
+    try { clearBasket(table); } catch (e) {} // wat de gasten nog niet bestelden, is niet voor de volgende gasten (v0.181.0)
+    var lk = getTableLink(table); if (!lk) return;
+    // ookReservaties (v0.181.0): de reservatie van gasten die bij deze tafel aanschoven
+    [lk.reservationId].concat(lk.ookReservaties || []).forEach(function (id) { if (id) { try { setReservationStatus(id, 'completed'); } catch (e) {} } });
+    clearTableLink(table);
+  }
 
   // Reservatie 'zetten' = gasten aangekomen -> kassasessie: personen + gast koppelen aan de tafel.
   function seatReservation(resvId, tableIds) {
@@ -2551,40 +2575,89 @@
     return { shift1: s1, shift2: s2 };
   }
 
-  /* ---------- Tafeltransfer (x -> y) ---------- */
+  /* ---------- Tafel verplaatsen (x -> y) ----------
+     v0.181.0: alles wat aan het tafelnummer hangt, gaat mee. Hier, op het toestel van de bediening: bestellingen (dus ook de tickets van
+     bar en keuken), rekening, opmerking, rekeningvraag, activatie, reservatie. Als laatste komt de verhuizing zelf in VKEY:
+       { id, van, naar, at, vanaf, sessies, samen, door }
+     De server (server/verhuis.js) leest die lijst en doet de rest: het mandje dat de gasten samen vullen, de telefoons (elke gsm krijgt
+     bij zijn volgende vraag de nieuwe tafel) en een bestelling die net op dat moment nog op de oude tafel binnenkwam. Hij vult
+     op (tijdstip volgens de server), gsmTotaal en gsmKlaar aan; Service toont die.
+       vanaf   = sluiting van de vorige rekening op 'van': een gsm van de vorige gasten verhuist niet mee
+       sessies = de rekeningen die verhuisden
+       samen   = er zaten al gasten op 'naar': één rekening en één mandje */
+  const VKEY = 'kosmo-tafel-verhuis-v1';
+  function _verhuisLijst() { try { var l = JSON.parse(localStorage.getItem(VKEY) || '[]'); return Array.isArray(l) ? l.filter(function (x) { return x && x.id && x.at; }) : []; } catch (e) { return []; } }
+  // De verhuizingen van deze werkdag, oudste eerst.
+  function getTableMoves() { var dag = businessDate(Date.now()); return _verhuisLijst().filter(function (x) { return businessDate(x.at) === dag; }).sort(function (a, b) { return a.at - b.at; }); }
+  // Zet de bestellingen in 'all' die 'kies' aanwijst van 'from' naar 'to' (bewaart niet). Zitten er op 'to' al gasten, dan wordt het één
+  // sessie (één rekening, v0.168.0). De personen telt moveTable op.
+  function _schuifOrders(all, from, to, kies, at) {
+    var bron = all.filter(function (o) { return String(o.table) === from && o.status !== 'closed' && kies(o); });
+    var doel = all.filter(function (o) { return String(o.table) === to && o.status !== 'closed'; });
+    if (!bron.length) return { n: 0, sessies: [], samen: false, bevestigd: false };
+    var sessies = []; bron.forEach(function (o) { if (o.sessionId && sessies.indexOf(o.sessionId) < 0) sessies.push(o.sessionId); });
+    var sid = doel.length ? doel[0].sessionId : null, nieuweGasten = !!sid && sessies.indexOf(sid) < 0;
+    bron.forEach(function (o) {
+      o.table = to; o.movedFrom = from; o.movedAt = at;
+      if (nieuweGasten) { o.vorigeSessie = o.sessionId; o.sessionId = sid; }
+      if (doel.length && doel[0].persons) o.persons = doel[0].persons;
+    });
+    return { n: bron.length, sessies: sessies, samen: nieuweGasten, bevestigd: bron.some(function (o) { return o.lines.some(function (l) { return l.confirmed && !l.voided; }); }) };
+  }
   function moveTable(from, to) {
     from = String(from); to = String(to);
     if (!from || !to || from === to) return { moved: false, reason: 'same' };
-    var all = loadOrders();
-    var movedAny = false, hadConfirmed = false;
-    // Staat er op 'to' al een open tafel, dan schuiven de gasten aan: één sessie (één rekening), personen opgeteld (v0.168.0).
-    // Vroeger bleven het twee sessies op één tafelnummer: de rekening rekende met de personen van de eerste, de daghistoriek toonde twee tafels.
-    var doel = all.filter(function (o) { return String(o.table) === to && o.status !== 'closed'; });
-    var bron = all.filter(function (o) { return String(o.table) === from && o.status !== 'closed'; });
-    var samen = doel.length && bron.length ? { sid: doel[0].sessionId, pers: (doel[0].persons || 0) + (bron[0].persons || 0) } : null;
-    all.forEach(function (o) {
-      if (String(o.table) !== from || o.status === 'closed') return;
-      o.table = to; o.movedFrom = from; movedAny = true;
-      if (samen) o.sessionId = samen.sid;
-      if (o.lines.some(function (l) { return l.confirmed && !l.voided; })) hadConfirmed = true;
-    });
-    if (samen) all.forEach(function (o) { if (String(o.table) === to && o.status !== 'closed') o.persons = samen.pers; });
-    if (movedAny) saveOrders(all);
-    // koppelingen meeverhuizen
-    var lk = getTableLink(from); if (lk) { setTableLink(to, lk); clearTableLink(from); }
-    var note = getBillNote(from); if (note) { setBillNote(to, note); setBillNote(from, ''); }
+    var nu = Date.now(), dag = businessDate(nu), all = loadOrders();
+    var actief = isTableActive(from), bezet = isTableInUse(to), lk = getTableLink(from), lkTo = getTableLink(to), pers = getPersons(from), persTo = bezet ? getPersons(to) : 0;
+    var vanaf = 0; all.forEach(function (o) { if (String(o.table) === from && o.status === 'closed' && o.closedAt > vanaf && businessDate(o.closedAt) === dag) vanaf = o.closedAt; });
+    var s = _schuifOrders(all, from, to, function () { return true; }, nu);
+    if (s.n) saveOrders(all);
+    // Koppeling met gast en reservatie. Schuift de groep aan bij een andere, dan blijft die van 'to' staan en komt deze erbij.
+    if (lk) {
+      if (lkTo && bezet) setTableLink(to, { ookReservaties: (lkTo.ookReservaties || []).concat([lk.reservationId], lk.ookReservaties || []).filter(Boolean) });
+      else { clearTableLink(to); setTableLink(to, lk); }
+      clearTableLink(from);
+    }
+    if (bezet && pers && persTo) { // twee groepen aan één tafel: samen tellen
+      if (getTableLink(to)) setTableLink(to, { covers: pers + persTo });
+      if (_openOrders(to).length) setPersons(to, pers + persTo);
+    }
+    var note = getBillNote(from), noteTo = getBillNote(to); if (note) { setBillNote(to, noteTo && noteTo !== note ? noteTo + ' · ' + note : note); setBillNote(from, ''); }
     var reqs = getBillRequests(); if (reqs[from] != null) { var d = load(); d.billRequests = d.billRequests || {}; d.billRequests[to] = reqs[from]; delete d.billRequests[from]; save(d); }
-    if (isTableActive(from)) { activateTable(to); deactivateTable(from); }
-    // reservaties die op 'from' stonden mee verplaatsen
-    getReservations({ date: businessDate(Date.now()) }).forEach(function (r) {
-      if ((r.tableIds || []).map(String).indexOf(from) >= 0) {
-        var ids = r.tableIds.map(String).map(function (x) { return x === from ? to : x; });
-        updateReservation(r.id, { tableIds: ids });
-      }
+    if (actief) { activateTable(to); deactivateTable(from); }
+    // Enkel de reservatie van de gasten die er nu zitten. Een latere reservatie op 'from' blijft daar (v0.181.0; vroeger ging de hele avond mee).
+    var min = new Date(nu).getHours() * 60 + new Date(nu).getMinutes();
+    getReservations({ date: dag }).forEach(function (r) {
+      if ((r.tableIds || []).map(String).indexOf(from) < 0) return;
+      var start = _toMin(r.time), hier = r.status === 'seated' || (lk && lk.reservationId === r.id) ||
+        (!(lk && lk.reservationId) && (r.status === 'confirmed' || r.status === 'pending') && start <= min + 30 && start + (r.durationMin || seatingDuration()) > min);
+      if (!hier) return;
+      var ids = []; r.tableIds.map(String).forEach(function (x) { x = x === from ? to : x; if (ids.indexOf(x) < 0) ids.push(x); });
+      updateReservation(r.id, { tableIds: ids });
     });
-    if (movedAny && hadConfirmed) { addChat('system', 'Tafel ' + from + ' is voortaan tafel ' + to); }
+    var moved = s.n > 0 || actief || !!lk, samen = moved && bezet;
+    if (s.n) addChat('system', samen ? 'Tafel ' + from + ' zit nu bij tafel ' + to + ' (één rekening)' : 'Tafel ' + from + ' is voortaan tafel ' + to);
+    // Als laatste: de server begint eraan zodra dit binnen is, en dan staat de rest er al.
+    if (moved) {
+      var lijst = getTableMoves();
+      lijst.push({ id: uid('vh') + nu.toString(36), van: from, naar: to, at: nu, vanaf: vanaf, sessies: s.sessies, samen: samen, door: _wieNu() });
+      try { localStorage.setItem(VKEY, JSON.stringify(lijst)); } catch (e) {}
+      broadcast('tables');
+    }
     broadcast('orders');
-    return { moved: movedAny, hadConfirmed: hadConfirmed };
+    return { moved: moved, hadConfirmed: s.bevestigd, samen: samen };
+  }
+  /* Een bestelling die de verhuizing v kruiste (geplaatst op de oude tafel terwijl de bediening ze verplaatste) komt er alsnog achteraan.
+     Enkel van de groep die verhuisde: zelfde rekening, al besteld vóór de verhuizing, of van een gsm die toen aan die tafel zat.
+     Gasten die daarna op 'van' komen zitten, blijven daar. Opgeroepen door de server. Geeft het aantal. */
+  function schuifNakomers(v) {
+    var all = loadOrders(), op = v.op || v.at;
+    var s = _schuifOrders(all, String(v.van), String(v.naar), function (o) {
+      if (o.movedAt && o.movedAt >= v.at) return false; // kwam hier zelf net toe
+      return (v.sessies || []).indexOf(o.sessionId) >= 0 || o.createdAt <= v.at || (o.gastSinds > 0 && o.gastSinds < op && o.createdAt > (v.vanaf || 0));
+    }, Date.now());
+    if (s.n) saveOrders(all);
+    return s.n;
   }
   // vorige tafelnummer (voor doorstreping in ticket board); null als niet verplaatst
   function getTableMovedFrom(table) {
@@ -2648,7 +2721,7 @@
     VAT_RATES, getItems, getItem, addItem, updateItem, removeItem, setAvailable, setArchived, getDrinkItems, effectivePrice, itemCourse,
     promoInfo, promoActivePct, promoDefaultUntil, promoToInput, promoFromInput, promoUntilLabel, getPromoReport, addItemCategory,
     removeItemCategory, moveItem, placeholder, imgFor, tintFor, resolveImg, putImage, delImage, ready, loadImages, setMediaMode, onImage,
-    putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, subscribe, broadcast, emit, placeOrder, takeOrder,
+    putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, voegMandjesSamen, subscribe, broadcast, emit, placeOrder, takeOrder,
     getOrder, getTableOrders, confirmOrder, updateLine, setLineCourse, setLineQty, voidLine, getAnnulaties, tableCancelPreview, cancelTable, setLinePrice, getKitchenLines, getBarLines,
     getPendingOrders, advanceCourse, getActiveTableNumbers, getTableStatus, getOpenBill, closeTable, getPersons, setPersons, settleBill,
     getPayments, getDayPayments, getLiveReport, getDaySessions, closeDay, archiveOldOrders, archiveOldPayments, getAllPayments, loadOrdersInRange, loadOrderArchief, getReports,
@@ -2667,7 +2740,7 @@
     fillTemplate, availability, resvDayStats, durationForCovers, RESV_STATUSES, getDayConfig, isDoubleSeating, isResvClosed, setResvClosed,
     toggleResvClosed, getTableLink, setTableLink, clearTableLink, seatReservation, getFloorPlan, getUpcomingArrivals, getTableCfg,
     tableSeatsOf, tableSeatsMaxOf, tableZoneOf, seatingDuration, isReservable, autoAssignTable, isTableActive, activateTable,
-    deactivateTable, isTableInUse, pruneStaleActivations, getTableReservations, getTableShifts, moveTable, getTableMovedFrom,
+    deactivateTable, isTableInUse, pruneStaleActivations, getTableReservations, getTableShifts, moveTable, getTableMoves, schuifNakomers, getTableMovedFrom,
     walkinFreeTables, walkinCapacity, reset, DEFAULTS
   };
   // Interne naad voor js/data-boekhouding.js (v0.118.0): de functies die het boekhoudgedeelte van de kern nodig heeft. Niet opsombaar,
