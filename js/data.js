@@ -1580,13 +1580,95 @@
     return uit;
   }
 
-  // 'Z-rapport – dag afsluiten' = rapport bewaren in Business (GEEN werkdata wissen)
+  /* ---------- De dag sluiten en klaarzetten voor morgen (v0.182.0) ----------
+     Service heeft twee kanten die elk hun eigen sluitknop hebben:
+       Keuken sluiten    rapport (BRF, schoonmaak, SOS), openstaande tickets afgevinkt (kitchenAllDone), chat leeg
+       Bar/zaal sluiten  rapport, Z-rapport (closeDay), alle tafels vrij; chat leeg als de keuken al dicht is
+     Wie vergeet te sluiten: de server doet na 6u wat veilig kan (nieuweDag, tools/nieuwe-dag.js). Bestellingen die nog openstaan, sluit
+     niemand vanzelf: niet betaald is een beslissing van een mens. getOpenWork toont ze, en Bar/zaal sluiten gaat niet door zolang ze er zijn. */
+  // Alles wat nog openstaat, per tafel, oudste eerst. keuken/bar = bevestigde regels die nog niet afgewerkt zijn.
+  function getOpenWork() {
+    var per = {}, dag = businessDate(Date.now());
+    loadOrders().forEach(function (o) {
+      if (o.status === 'closed') return;
+      var t = String(o.table), x = per[t] || (per[t] = { table: t, gratis: isFreeTable(t), sinds: o.createdAt, vorigeDag: false, bedrag: 0, wachtend: 0, keuken: 0, bar: 0 });
+      x.sinds = Math.min(x.sinds, o.createdAt); if (o.status === 'to_confirm') x.wachtend++;
+      (o.lines || []).forEach(function (l) {
+        if (l.voided || !l.confirmed) return;
+        x.bedrag += Math.max(0, (Number(l.qty) || 0) - (Number(l.paidQty) || 0)) * (Number(l.price) || 0);
+        if (l.progress !== 'red') x[l.dest === 'bar' ? 'bar' : 'keuken'] += Number(l.qty) || 1;
+      });
+    });
+    return Object.keys(per).map(function (t) { var x = per[t]; x.bedrag = round2(x.bedrag); x.vorigeDag = businessDate(x.sinds) < dag; return x; }).sort(function (a, b) { return a.sinds - b.sinds; });
+  }
+  // De keuken sluit: elk ticket dat nog openstaat is afgewerkt. Geeft het aantal regels.
+  function kitchenAllDone() {
+    var all = loadOrders(), n = 0;
+    all.forEach(function (o) { if (o.status === 'closed') return; (o.lines || []).forEach(function (l) { if (l.confirmed && !l.voided && l.dest !== 'bar' && l.progress !== 'red') { l.progress = 'red'; l.done = true; n++; } }); });
+    if (n) saveOrders(all);
+    return n;
+  }
+  /* Beide kanten leeg voor de volgende dag: elke tafel zonder openstaande bestelling is weer vrij (activatie, mandje, rekeningvraag,
+     opmerking op de rekening, koppeling met de reservatie). vorige = true: enkel wat van een vorige werkdag overbleef. */
+  function _maakTafelsVrij(vorige) {
+    var bezet = {}, dag = businessDate(Date.now()), oud = function (ms) { return !vorige || !(ms > 0) || businessDate(ms) < dag; };
+    loadOrders().forEach(function (o) { if (o.status !== 'closed') bezet[String(o.table)] = 1; });
+    var a = loadActive(), ch = false;
+    Object.keys(a).forEach(function (t) { if (t !== '0' && !bezet[t] && oud(a[t])) { delete a[t]; ch = true; } });
+    if (ch) saveActive(a);
+    if (!vorige) { // een mandje van een vorige werkdag telt op de server al niet meer
+      var mandjes = []; try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && k.indexOf('kosmo-basket-t') === 0) mandjes.push(k.slice(14)); } } catch (e) {}
+      mandjes.forEach(function (t) { if (!bezet[t] && getBasket(t).length) clearBasket(t); });
+    }
+    var d = load(), veranderd = false, klaar = [];
+    Object.keys(d.tableLinks || {}).forEach(function (t) { var lk = d.tableLinks[t] || {}; if (bezet[t] || (vorige && a[t]) || !oud(lk.seatedAt)) return; klaar = klaar.concat([lk.reservationId], lk.ookReservaties || []); delete d.tableLinks[t]; veranderd = true; });
+    Object.keys(d.billRequests || {}).forEach(function (t) { if (!bezet[t] && oud(d.billRequests[t])) { delete d.billRequests[t]; veranderd = true; } });
+    Object.keys(d.billNotes || {}).forEach(function (t) { if (!bezet[t] && !a[t]) { delete d.billNotes[t]; veranderd = true; } });
+    if (veranderd) save(d);
+    klaar.filter(Boolean).forEach(function (id) { var r = getReservation(id); if (r && r.status === 'seated') setReservationStatus(id, 'completed'); });
+  }
+  // Wie vandaag nog "aan tafel" stond op een tafel die nu vrij is, is afgerond. Eén keer bewaren, hoeveel het er ook zijn.
+  function _rondReservatiesAf() {
+    var dag = businessDate(Date.now()), bezet = {}, d = loadResv(), klaar = [];
+    loadOrders().forEach(function (o) { if (o.status !== 'closed') bezet[String(o.table)] = 1; });
+    d.forEach(function (r) { if (r.date !== dag || r.status !== 'seated' || (r.tableIds || []).some(function (t) { return bezet[String(t)]; })) return; r.status = 'completed'; r.completedAt = r.updatedAt = Date.now(); klaar.push(r); });
+    if (klaar.length) { saveResv(d); klaar.forEach(_applyGuestCounters); }
+    return klaar.length;
+  }
+  function _bewaarZ(dag, betalingen) {
+    var rep = computeReport(betalingen); rep.date = dag; rep.savedAt = Date.now();
+    var reps = getReports().filter(function (r) { return r.date !== dag; }); reps.push(rep); reps.sort(function (x, y) { return x.date < y.date ? -1 : 1; });
+    return { rep: rep, bewaar: function () { saveReports(reps); } };
+  }
+  /* Voor elke voorbije werkdag van de laatste week met echte afrekeningen: klopt het bewaarde Z-rapport nog? Ontbreekt het (vergeten te
+     sluiten), of kwam er na het sluiten nog een afrekening bij of ging er een weg, dan wordt het opnieuw gemaakt. */
+  function _zHerstel() {
+    var uit = [];
+    for (var i = 1; i <= ARCHIEF_NA_DAGEN; i++) {
+      var dag = businessDate(Date.now() - i * 86400000), pays = paymentsInRange(dag, dag, true), oud = getReports().filter(function (r) { return r.date === dag; })[0];
+      if (!pays.length || (oud && Math.abs(round2(computeReport(pays).gross) - round2(oud.gross || 0)) < 0.005)) continue;
+      var z = _bewaarZ(dag, pays); z.rep.achteraf = true; z.bewaar(); uit.push(dag);
+    }
+    return uit;
+  }
+  /* De nieuwe werkdag begint schoon. Draait op de server (tools/nieuwe-dag.js), die als enige zeker alles heeft. Mag zo vaak als je wil:
+     is er niets te doen, dan verandert er niets. Geeft { z: [dagen met een nieuw Z-rapport], open: [tafels van een vorige dag], chat }. */
+  function nieuweDag() {
+    var dag = businessDate(Date.now()), chat = getChat(), vers = chat.filter(function (m) { return m && businessDate(m.at) >= dag; });
+    if (vers.length !== chat.length) { try { localStorage.setItem(CKEY, JSON.stringify(vers)); } catch (e) {} broadcast('chat'); }
+    _maakTafelsVrij(true);
+    return { z: _zHerstel(), open: getOpenWork().filter(function (x) { return x.vorigeDag; }), chat: chat.length - vers.length };
+  }
+  // 'Z-rapport – dag afsluiten' = rapport bewaren in Business (geen verkoop wissen), en de bar/zaal klaarzetten voor morgen.
   function closeDay() {
-    var rep = computeReport(getDayPayments()); rep.date = businessDate(Date.now()); rep.savedAt = Date.now();
-    var reps = getReports().filter(function (r) { return r.date !== rep.date; }); reps.push(rep); saveReports(reps);
+    // personeelstafels (€ 0) rekent niemand af: die gaan mee dicht
+    try { getOpenWork().forEach(function (x) { if (x.gratis && !x.wachtend) closeTable(x.table); }); } catch (e) {}
+    var z = _bewaarZ(businessDate(Date.now()), getDayPayments()), rep = z.rep;
+    var open = getOpenWork().map(function (x) { return x.table; }); if (open.length) rep.openTafels = open;
+    z.bewaar();
     try { if (kassaTeltOp(rep.date) && typeof window !== 'undefined' && window.KosmoVoorbereiding) window.KosmoVoorbereiding.boekZ(rep); } catch (e) {}
-    // dag dicht = geactiveerde tafels zonder openstaande bestelling weer vrij (v0.111.0)
-    try { var a = loadActive(), ch = false; Object.keys(a).forEach(function (t) { if (t !== '0' && !_openOrders(t).length) { delete a[t]; ch = true; } }); if (ch) saveActive(a); } catch (e) {}
+    try { _maakTafelsVrij(false); } catch (e) {}
+    try { _rondReservatiesAf(); } catch (e) {}
     // oude gesloten bestellingen naar het maandarchief (v0.118.0)
     try { rep.archived = archiveOldOrders(); rep.archivedPayments = archiveOldPayments(); } catch (e) {}
     return rep;
@@ -2724,7 +2806,7 @@
     putImageAt, getBasket, setBasket, addToBasket, setNote, setQty, basketCount, clearBasket, normalizeBasket, mergeBasket, voegMandjesSamen, subscribe, broadcast, emit, placeOrder, takeOrder,
     getOrder, getTableOrders, confirmOrder, updateLine, setLineCourse, setLineQty, voidLine, getAnnulaties, tableCancelPreview, cancelTable, setLinePrice, getKitchenLines, getBarLines,
     getPendingOrders, advanceCourse, getActiveTableNumbers, getTableStatus, getOpenBill, closeTable, getPersons, setPersons, settleBill,
-    getPayments, getDayPayments, getLiveReport, getDaySessions, closeDay, archiveOldOrders, archiveOldPayments, getAllPayments, loadOrdersInRange, loadOrderArchief, getReports,
+    getPayments, getDayPayments, getLiveReport, getDaySessions, closeDay, getOpenWork, kitchenAllDone, nieuweDag, archiveOldOrders, archiveOldPayments, getAllPayments, loadOrdersInRange, loadOrderArchief, getReports,
     computeReport, getPaymentMethods, addPaymentMethod, removePaymentMethod, restoreSession, getPaymentTypeMap, payTypeFor, setPaymentType,
     guessPayType, PAY_TYPES, getDeviceId, getTerminalLabel, setTerminalLabel, getTableCostTypes, COST_TYPES, getDayHistory, destForItem,
     getBillNote, setBillNote, businessDate, dayReport, rangeReport, getRunningWeek, getPeriodBreakdown, getHourly, getByWeekday,
