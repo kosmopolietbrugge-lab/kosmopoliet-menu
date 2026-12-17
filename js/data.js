@@ -42,7 +42,7 @@
     // Keuken
     'keuken::Items en categorieen keuken': 'staff', 'keuken::Bestellingen en voorraad keuken': 'staff', 'keuken::Verspilling': 'staff',
     // Bar/zaal
-    'barzaal::Items en categorieen bar': 'staff', 'barzaal::Bestellingen en voorraad bar': 'staff', 'barzaal::Dagafsluiting': 'staff', 'barzaal::Noodmap afdrukken': 'staff', 'barzaal::Dagomzet invoeren': 'staff', 'barzaal::Reserveringen / tafels': 'staff',
+    'barzaal::Items en categorieen bar': 'staff', 'barzaal::Bestellingen en voorraad bar': 'staff', 'barzaal::Dagafsluiting': 'staff', 'barzaal::Noodmap afdrukken': 'staff', 'barzaal::Dagomzet invoeren': 'staff', 'barzaal::Drukte doorgeven': 'staff', 'barzaal::Reserveringen / tafels': 'staff',
     // F&B (alles staff)
     'menu::Prijzen leveranciers': 'management', 'housekeeping::Prijzen leveranciers': 'management',
     'housekeeping::Bonnen zonder tegenhanger': 'management', 'housekeeping::Nieuwe ingrediënten uit facturen': 'management',
@@ -50,7 +50,7 @@
     // Business
     'business::Dashboard & KPI': 'management', 'business::Omzet & rapporten': 'staff', 'business::Boekhouding': 'management', 'business::Balans': 'management', 'business::BTW': 'staff', 'business::Lonen & afbetalingen': 'management', 'business::Kostengroepen': 'management', 'business::Documentenarchief': 'management', 'business::Bedrijfsmodel': 'staff', 'business::Personeelsplanning': 'staff', 'business::Cashflow': 'management', 'business::Doelen': 'management', 'business::Rentabiliteit': 'management',
     // Marketing (alles staff)
-    'marketing::Campagnes': 'staff', 'marketing::Social media': 'staff', 'marketing::Reviews': 'staff', 'marketing::Nieuwsbrief': 'staff', 'marketing::Loyaliteit': 'staff', 'marketing::Gastenbestand': 'staff',
+    'marketing::Campagnes': 'staff', 'marketing::Drukte doorgeven': 'staff', 'marketing::Social media': 'staff', 'marketing::Reviews': 'staff', 'marketing::Nieuwsbrief': 'staff', 'marketing::Loyaliteit': 'staff', 'marketing::Gastenbestand': 'staff',
     // Housekeeping (alles staff)
     'housekeeping::Schoonmaak': 'staff', 'housekeeping::Onderhoud': 'staff', 'housekeeping::Leveranciers': 'staff', 'housekeeping::Inkoop & bestellingen': 'staff', 'housekeeping::Afval & duurzaamheid': 'staff', 'housekeeping::Voorraad centraal': 'staff',
   };
