@@ -2048,8 +2048,10 @@
      E-mail is de unieke sleutel (zoals Zenchef). Import uit Zenchef-CSV
      (Title, Last Name, First Name, Email, Phone, Language + extra's). */
   var GKEY = 'kosmo-guests-v1';
-  function loadGuests() { try { return JSON.parse(localStorage.getItem(GKEY) || '[]'); } catch (e) { return []; } }
-  function saveGuests(list) { try { localStorage.setItem(GKEY, JSON.stringify(list)); } catch (e) {} broadcast('guests'); }
+  // Compacte opslag (v0.191.0, js/compact-opslag.js): lege standaardvelden worden niet bewaard en komen bij het lezen terug.
+  function _compact() { return (typeof window !== 'undefined' && window.KosmoCompact) || null; }
+  function loadGuests() { try { var l = JSON.parse(localStorage.getItem(GKEY) || '[]'); var C = _compact(); return C ? C.uitpakken(GKEY, l) : l; } catch (e) { return []; } }
+  function saveGuests(list) { var C = _compact(); try { localStorage.setItem(GKEY, JSON.stringify(C ? C.inpakken(GKEY, list) : list)); } catch (e) {} broadcast('guests'); }
   function normEmail(e) { return String(e || '').trim().toLowerCase(); }
   function normLang(l) { return String(l || '').trim().toUpperCase().slice(0, 2) || 'NL'; }
   function _uniq(a) { var s = {}, o = []; (a || []).forEach(function (x) { x = String(x).trim(); if (x && !s[x]) { s[x] = 1; o.push(x); } }); return o; }
