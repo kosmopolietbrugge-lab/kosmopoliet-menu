@@ -48,7 +48,7 @@
     'housekeeping::Bonnen zonder tegenhanger': 'management', 'housekeeping::Nieuwe ingrediënten uit facturen': 'management',
     'menu::Menukaart (alle categorieen)': 'staff', 'menu::Recepten': 'staff', 'menu::Menu in opbouw': 'staff', 'menu::F&B cost analyse': 'staff', 'menu::F&B rekenmodule': 'staff', 'menu::Foodcost': 'staff', 'menu::Menu-analyse': 'staff', 'menu::Margecontributie / Mix-marge': 'staff', 'menu::Klantmenu (QR)': 'staff', 'menu::Seizoen & specials': 'staff',
     // Business
-    'business::Dashboard & KPI': 'management', 'business::Omzet & rapporten': 'staff', 'business::Boekhouding': 'management', 'business::Balans': 'management', 'business::BTW': 'staff', 'business::Lonen & afbetalingen': 'management', 'business::Kostengroepen': 'management', 'business::Documentenarchief': 'management', 'business::Bedrijfsmodel': 'staff', 'business::Personeelsplanning': 'staff', 'business::Cashflow': 'management', 'business::Doelen': 'management', 'business::Rentabiliteit': 'management',
+    'business::Dashboard & KPI': 'management', 'business::Omzet & rapporten': 'staff', 'business::Boekhouding': 'management', 'business::Balans': 'management', 'business::BTW': 'staff', 'business::Lonen & afbetalingen': 'management', 'business::Kostengroepen': 'management', 'business::Documentenarchief': 'management', 'business::Bedrijfsmodel': 'staff', 'business::Personeelsplanning': 'staff', 'business::Cashflow': 'management', 'business::Doelen': 'management', 'business::Rentabiliteit': 'management', 'business::Backoffice': 'management',
     // Marketing (alles staff)
     'marketing::Campagnes': 'staff', 'marketing::Drukte doorgeven': 'staff', 'marketing::Social media': 'staff', 'marketing::Reviews': 'staff', 'marketing::Nieuwsbrief': 'staff', 'marketing::Loyaliteit': 'staff', 'marketing::Gastenbestand': 'staff',
     // Housekeeping (alles staff)
@@ -344,11 +344,83 @@
     d.categories.push(c); save(d); return c;
   }
 
-  /* ---------- btw-codes (fiscaal — additief, achterwaarts compatibel) ---------- */
-  // A 21% (dranken/alcohol) · B 12% (maaltijd ter plaatse) · C 6% (take-away) · D 0% · X buiten btw.
-  var VAT_RATES = { A: 21, B: 12, C: 6, D: 0, X: 0 };
-  function defaultVatForSource(source) { return source === 'barzaal' ? 'A' : 'B'; }
-  function vatRate(code) { return VAT_RATES[code] != null ? VAT_RATES[code] : 12; }
+  /* ---------- Btw-instellingen (v0.190.0, tegel Backoffice in Business Management) ----------
+     Eén plek voor elk btw-tarief dat het OS gebruikt, in kosmo-btw-v1. Wat er niet in staat, krijgt de standaard hieronder
+     (de Belgische tarieven voor de horeca, zoals het OS tot v0.189.0 vast rekende). Een wijziging geldt voor wat NA de wijziging
+     gebeurt: een bestelling, afrekening of omzetdag bewaart zijn eigen tarief, dus het verleden verschuift niet.
+       codes     btw-code van de kassa (GKS) → percentage: A 21 % (dranken), B 12 % (maaltijd ter plaatse), C 6 % (take-away),
+                 D 0 %, X buiten btw (altijd 0). Per categorie en per gerecht kies je een code (menukaart, kaartrecept).
+       station   standaardcode van een nieuwe categorie en van een gerecht zonder eigen code: bar/zaal en keuken.
+       dagomzet  de regels van Dagomzet invoeren en van de Fiscale kassa (GKS), in volgorde: { tarief, soort }.
+                 soort 'voeding' of 'drank' = omzet; 'bon' = verkochte geschenkbonnen (enkel 0 %): geen omzet, want die komt
+                 pas als de bon gebruikt wordt (dan staat het gerecht op 12 % of 21 %), maar wel in de btw-aangifte.
+       roosters  verkoop per tarief → rooster van de btw-aangifte (00/01/02/03), '' = niet in de aangifte.
+       inkoop    de tarieven in de keuzelijsten van facturen, bonnen en ingrediënten (aftrekbare btw). */
+  var BTWKEY = 'kosmo-btw-v1';
+  var VAT_RATES = { A: 21, B: 12, C: 6, D: 0, X: 0 };   // de standaard; het tarief dat nu geldt geeft vatRate(code)
+  var BTW_STANDAARD = {
+    codes: VAT_RATES,
+    station: { barzaal: 'A', keuken: 'B' },
+    dagomzet: [{ tarief: 12, soort: 'voeding' }, { tarief: 21, soort: 'drank' }, { tarief: 6, soort: 'voeding' }, { tarief: 0, soort: 'bon' }],
+    roosters: { '0': '00', '6': '01', '12': '02', '21': '03' },
+    inkoop: [0, 6, 12, 21]
+  };
+  var BTW_SOORTEN = ['voeding', 'drank', 'bon'], BTW_ROOSTERS = ['00', '01', '02', '03', ''];
+  function _pct(x) { var n = Number(String(x == null ? '' : x).replace(',', '.')); return x !== '' && x != null && isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 100) / 100 : null; }
+  // Een opgeslagen of voorgestelde instelling nakijken en aanvullen. Geeft { btw, fouten }; btw is altijd bruikbaar.
+  function _btwNorm(o) {
+    o = o && typeof o === 'object' ? o : {};
+    var S = BTW_STANDAARD, fouten = [], uit = { codes: {}, station: {}, dagomzet: [], roosters: {}, inkoop: [] };
+    Object.keys(S.codes).forEach(function (c) {
+      var v = o.codes && o.codes[c] != null ? _pct(o.codes[c]) : S.codes[c];
+      if (c === 'X') v = 0; // buiten btw blijft buiten btw
+      if (v == null) { fouten.push('Vul bij elke btw-code een percentage tussen 0 en 100 in.'); v = S.codes[c]; }
+      uit.codes[c] = v;
+    });
+    ['barzaal', 'keuken'].forEach(function (s) { var c = o.station && o.station[s]; if (c && uit.codes[c] == null) fouten.push('Kies bij de standaard voor bar/zaal en keuken een bestaande btw-code.'); uit.station[s] = c && uit.codes[c] != null ? c : S.station[s]; });
+    var gezien = {};
+    (Array.isArray(o.dagomzet) ? o.dagomzet : S.dagomzet).forEach(function (l) {
+      var t = _pct(l && l.tarief), s = l && l.soort;
+      if (t == null) { fouten.push('Dagomzet: vul een percentage tussen 0 en 100 in.'); return; }
+      if (BTW_SOORTEN.indexOf(s) < 0) { fouten.push('Dagomzet: kies voeding, drank of geschenkbonnen.'); return; }
+      if (s === 'bon' && t !== 0) { fouten.push('Dagomzet: geschenkbonnen staan altijd op 0 %.'); return; }
+      if (gezien[t]) { fouten.push('Dagomzet: elk tarief maar één keer.'); return; }
+      gezien[t] = 1; uit.dagomzet.push({ tarief: t, soort: s });
+    });
+    if (!uit.dagomzet.some(function (l) { return l.soort !== 'bon'; })) { if (Array.isArray(o.dagomzet)) fouten.push('Dagomzet: minstens één regel voor voeding of drank.'); uit.dagomzet = S.dagomzet.map(function (l) { return Object.assign({}, l); }); }
+    var ro = Object.assign({}, S.roosters, o.roosters || {});
+    Object.keys(ro).forEach(function (t) { var g = ro[t] == null ? '' : String(ro[t]); if (BTW_ROOSTERS.indexOf(g) < 0) { fouten.push('Kies voor elk tarief een bestaand rooster.'); g = S.roosters[t] || ''; } if (_pct(t) != null) uit.roosters[String(_pct(t))] = g; });
+    var inkGezien = {};
+    (Array.isArray(o.inkoop) ? o.inkoop : S.inkoop).forEach(function (x) { var t = _pct(x); if (t == null) { fouten.push('Inkoop: vul een percentage tussen 0 en 100 in.'); return; } if (!inkGezien[t]) { inkGezien[t] = 1; uit.inkoop.push(t); } });
+    if (!uit.inkoop.length) { if (Array.isArray(o.inkoop)) fouten.push('Inkoop: minstens één tarief.'); uit.inkoop = S.inkoop.slice(); }
+    uit.inkoop.sort(function (a, b) { return a - b; });
+    if (o.gewijzigd) uit.gewijzigd = o.gewijzigd;
+    if (o.door) uit.door = o.door;
+    return { btw: uit, fouten: fouten };
+  }
+  var _btwRaw = {}, _btwCache = null;
+  function _btw() {
+    var raw = null; try { raw = localStorage.getItem(BTWKEY); } catch (e) {}
+    if (_btwCache && raw === _btwRaw) return _btwCache;
+    var o = null; try { o = JSON.parse(raw || 'null'); } catch (e) {}
+    _btwRaw = raw; _btwCache = _btwNorm(o).btw; return _btwCache;
+  }
+  function getBtw() { return clone(_btw()); }
+  function getBtwStandaard() { return clone(BTW_STANDAARD); }
+  // Bewaart enkel als alles klopt: { ok, fouten }. Iets weglaten = de standaard houden.
+  function setBtw(nieuw) {
+    var n = _btwNorm(nieuw);
+    if (n.fouten.length) return { ok: false, fouten: n.fouten };
+    var s = getSession && getSession();
+    n.btw.gewijzigd = new Date().toISOString(); n.btw.door = (s && (s.name || s.naam)) || '';
+    try { localStorage.setItem(BTWKEY, JSON.stringify(n.btw)); } catch (e) { return { ok: false, fouten: ['Bewaren lukte niet.'] }; }
+    broadcast('btw'); emit('btw');
+    return { ok: true, fouten: [] };
+  }
+  function defaultVatForSource(source) { return _btw().station[source === 'barzaal' ? 'barzaal' : 'keuken']; }
+  function vatRate(code) { var c = _btw().codes; return c[code] != null ? c[code] : c[_btw().station.keuken]; }
+  // Rooster van de btw-aangifte voor verkoop tegen dit tarief ('' = niet in de aangifte; null = geen rooster gekend).
+  function btwRooster(tarief) { var r = _btw().roosters, k = String(Number(tarief)); return r[k] != null ? r[k] : null; }
   // Effectieve btw-code van een item: eigen override, anders het eigen station
   // (bar/keuken), anders — voor data van vóór v0.65.0 — de categorie.
   function vatCodeFor(item) {
@@ -1124,7 +1196,9 @@
   /* ---------- Sessies, personen, betalingen, rapportage (Fase 2b) ---------- */
   const PKEY = 'kosmo-payments-v1';
   const RKEY = 'kosmo-reports-v1';
-  function vatForDest(dest) { return dest === 'bar' ? 21 : 12; } // drank 21%, eten 12% (BE horeca, ter plaatse)
+  // Een oude bestelregel zonder eigen tarief: de standaardcode van zijn station (Backoffice › Btw-tarieven; standaard drank 21 %, eten 12 %).
+  // Terug van bestemming naar station via destVanStation, het enige vertaalpunt tussen beide (tests/sleutels.test.js).
+  function vatForDest(dest) { return vatRate(defaultVatForSource(dest === destVanStation('barzaal') ? 'barzaal' : 'keuken')); }
   function _openOrders(table) { return loadOrders().filter(function (o) { return String(o.table) === String(table) && o.status !== 'closed'; }); }
   function getPersons(table) { var os = _openOrders(table); for (var i = 0; i < os.length; i++) { if (os[i].persons) return os[i].persons; } var lk = getTableLink(table); return (lk && lk.covers) ? lk.covers : 0; }
   function setPersons(table, n) { n = parseInt(n, 10) || 0; const all = loadOrders(); all.forEach(function (o) { if (String(o.table) === String(table) && o.status !== 'closed') o.persons = n; }); saveOrders(all); return n; }
@@ -1307,7 +1381,9 @@
     var base = Object.keys(d.btw || {}).filter(function (r) { return Number(d.btw[r]) > 0 && Number(r) > 0; }).map(function (r) { return { r: Number(r), n: d.btw[r] / (Number(r) / 100), v: Number(d.btw[r]) }; });
     var sum = base.reduce(function (t, x) { return t + x.n; }, 0), resid = d.net - sum;
     if (resid > 0.05) {
-      // het ontbrekende netto verdelen over drank (21 %) en eten (12 %), naar wat het overzicht per groep zegt
+      // het ontbrekende netto verdelen over drank (21 %) en eten (12 %), naar wat het overzicht per groep zegt.
+      // Bewust vaste tarieven, niet uit Backoffice › Btw-tarieven: dit gaat enkel over oude ingelezen dagen zonder btw-rij, en
+      // die dagen moeten hetzelfde blijven als iemand later een tarief wijzigt. Geschenkbonnen (d.bonnen) zitten niet in d.net.
       var n21 = base.filter(function (x) { return x.r === 21; }).reduce(function (t, x) { return t + x.n; }, 0), nFood = sum - n21;
       var gapD = Math.max(0, (d.netDrink || 0) - n21), gapF = Math.max(0, (d.netFood || 0) - nFood), gt = gapD + gapF;
       var addD = gt > 0 ? resid * gapD / gt : 0, addF = resid - addD;
@@ -1791,6 +1867,8 @@
     // Dagomzet invoeren (eigenaar 27/11/2026): staff en management; staff vult ook de fooien in (kosmo-mod-fooien is daarom staff).
     'barzaal::Dagomzet invoeren': 'staff', 'business::Boekhouding': 'management', 'business::Lonen & afbetalingen': 'management', 'business::Kostengroepen': 'management',
     'business::Documentenarchief': 'management', 'marketing::Gastenbestand': 'staff',
+    // Backoffice (v0.190.0): de btw-tarieven bepalen de aangifte en de boeken. Iedereen rekent ermee, enkel management wijzigt ze.
+    'business::Backoffice': 'management',
     // Inkoopcontrole (v0.135.0): leest de documenten, die enkel management krijgt.
     'housekeeping::Bonnen zonder tegenhanger': 'management', 'housekeeping::Nieuwe ingrediënten uit facturen': 'management',
     // Extra modules: wie de gegevens niet krijgt (js/db-toegang.js), kan de tegel niet openen.
@@ -2799,7 +2877,7 @@
     ALLERGEEN_SUB: ALLERGEEN_SUB, getVisual, setVisual, heroLib, heroStandaard, heroThema, heroVoor, setHero, addHero, removeHero,
     checkStaffPin, setStaffPin, hasStaffPin, getUsers, authUser, addUser, updateUser, removeUser, roleRank, clearanceMinimum, refreshUsers,
     loginNames, whoAmI, logoutServer, afmeldenNaSluiten,getClearance, setClearance, getSession, setSession, clearSession, avgSpendPerGuest, depositAmountFor,
-    depositAdvice, getCategories, addCategory, updateCategory, removeCategory, moveCategory, vatCodeFor, vatRate, defaultVatForSource,
+    depositAdvice, getCategories, addCategory, updateCategory, removeCategory, moveCategory, vatCodeFor, vatRate, defaultVatForSource, getBtw, setBtw, getBtwStandaard, btwRooster,
     VAT_RATES, getItems, getItem, addItem, updateItem, removeItem, setAvailable, setArchived, getDrinkItems, effectivePrice, itemCourse,
     promoInfo, promoActivePct, promoDefaultUntil, promoToInput, promoFromInput, promoUntilLabel, getPromoReport, addItemCategory,
     removeItemCategory, moveItem, placeholder, imgFor, tintFor, resolveImg, putImage, delImage, ready, loadImages, setMediaMode, onImage,
